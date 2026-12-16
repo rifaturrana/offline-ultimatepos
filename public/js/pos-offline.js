@@ -18,7 +18,7 @@
         const stores = [
           'offline_transactions', 'products', 'customers', 'business_settings',
           'tax_rates', 'payment_types', 'selling_price_groups', 'offline_drafts',
-          'sync_metadata', 'receipts', 'offline_cart', 'product_rows'
+          'sync_metadata', 'receipts', 'offline_cart', 'product_rows', 'recent_transactions'
         ];
         stores.forEach(function (storeName) {
           if (!db.objectStoreNames.contains(storeName)) {
@@ -84,7 +84,9 @@
   }
 
   function setNested(target, path, value) {
-    const parts = path.replace(/\]/g, '').split('[');
+    const parts = path.replace(/\]/g, '').split('[').filter(function (part) {
+      return part !== '';
+    });
     let cursor = target;
     parts.forEach(function (part, index) {
       const key = parts[index];
@@ -100,12 +102,45 @@
     });
   }
 
+  function normalizeOfflinePayload(payload) {
+    const normalized = payload && typeof payload === 'object' ? payload : {};
+    if (Array.isArray(normalized.products)) {
+      const expanded = [];
+      normalized.products.forEach(function (product) {
+        if (!product || typeof product !== 'object' || Array.isArray(product)) return;
+
+        const arrayFields = Object.entries(product).filter(function (entry) {
+          return Array.isArray(entry[1]);
+        });
+        if (!arrayFields.length) {
+          expanded.push(product);
+          return;
+        }
+
+        const rowCount = Math.max.apply(null, arrayFields.map(function (entry) {
+          return entry[1].length;
+        }));
+        for (let index = 0; index < rowCount; index++) {
+          const row = {};
+          Object.entries(product).forEach(function (entry) {
+            const field = entry[0];
+            const value = entry[1];
+            row[field] = Array.isArray(value) ? (value[index] ?? value[0] ?? '') : value;
+          });
+          if (row.product_id || row.variation_id) expanded.push(row);
+        }
+      });
+      normalized.products = expanded;
+    }
+    return normalized;
+  }
+
   function formToObject(form) {
     const target = {};
     Array.from(new FormData(form).entries()).forEach(function (entry) {
       setNested(target, entry[0], entry[1]);
     });
-    return target;
+    return normalizeOfflinePayload(target);
   }
 
   function isOffline() {
@@ -328,6 +363,56 @@
     document.getElementById('offline-pos-details').addEventListener('click', showSyncModal);
   }
 
+  async function resetTransactionForRetry(id) {
+    const db = await openDB();
+    return new Promise(function (resolve, reject) {
+      const tx = db.transaction(STORE, 'readwrite');
+      const store = tx.objectStore(STORE);
+      const request = store.get(id);
+      request.onsuccess = function () {
+        if (!request.result) {
+          resolve(false);
+          return;
+        }
+        request.result.status = 'pending';
+        request.result.retryable = true;
+        request.result.last_sync_error = null;
+        request.result.updated_at = new Date().toISOString();
+        store.put(request.result);
+      };
+      tx.oncomplete = function () { resolve(true); };
+      tx.onerror = function () { reject(tx.error); };
+    });
+  }
+
+  async function resetFailedTransactionsForRetry() {
+    const db = await openDB();
+    return new Promise(function (resolve, reject) {
+      const tx = db.transaction(STORE, 'readwrite');
+      const store = tx.objectStore(STORE);
+      const index = store.index('status');
+      const request = index.openCursor();
+      let resetCount = 0;
+
+      request.onsuccess = function () {
+        const cursor = request.result;
+        if (!cursor) return;
+        const transaction = cursor.value;
+        if (transaction.status === 'failed') {
+          transaction.status = 'pending';
+          transaction.retryable = true;
+          transaction.last_sync_error = null;
+          transaction.updated_at = new Date().toISOString();
+          cursor.update(transaction);
+          resetCount++;
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = function () { resolve(resetCount); };
+      tx.onerror = function () { reject(tx.error); };
+    });
+  }
+
   function ensureSyncModal() {
     if (document.getElementById('offline-sync-modal')) return;
     const overlay = document.createElement('div');
@@ -336,7 +421,27 @@
     overlay.innerHTML = '<div style="width:min(620px,100%);max-height:80vh;overflow:auto;background:#fff;border-radius:8px;padding:16px"><div style="display:flex;justify-content:space-between;align-items:center"><strong>Offline Sync Status</strong><button type="button" id="offline-sync-close" style="border:0;background:none;font-size:20px">&times;</button></div><div id="offline-sync-summary" style="margin:12px 0"></div><div id="offline-sync-list"></div><div style="margin-top:12px;text-align:right"><button type="button" id="offline-sync-retry" class="btn btn-primary btn-sm">Retry Sync</button></div></div>';
     document.body.appendChild(overlay);
     document.getElementById('offline-sync-close').addEventListener('click', function () { overlay.style.display = 'none'; });
-    document.getElementById('offline-sync-retry').addEventListener('click', function () { syncPending(); });
+    document.getElementById('offline-sync-retry').addEventListener('click', async function () {
+      const button = this;
+      button.disabled = true;
+      button.textContent = 'Retrying...';
+      try {
+        const resetCount = await resetFailedTransactionsForRetry();
+        if (!resetCount) {
+          await syncPending();
+        } else {
+          await syncPending();
+        }
+        await showSyncModal();
+        updateBanner();
+      } catch (error) {
+        console.error('Offline POS: Could not retry sync', error);
+        if (window.toastr) toastr.error('Could not retry the offline queue.');
+      } finally {
+        button.disabled = false;
+        button.textContent = 'Retry Sync';
+      }
+    });
   }
 
   async function showSyncModal() {
@@ -366,7 +471,76 @@
         row.appendChild(print);
       }).catch(console.error);
 
-      if (transaction.status === 'failed' || transaction.status === 'conflict') {
+      if (transaction.status === 'pending') {
+        const syncOne = document.createElement('button');
+        syncOne.type = 'button';
+        syncOne.className = 'btn btn-xs btn-primary';
+        syncOne.textContent = 'Sync';
+        syncOne.style.marginLeft = '8px';
+        syncOne.addEventListener('click', async function () {
+          syncOne.disabled = true;
+          syncOne.textContent = 'Syncing...';
+          try {
+            await syncPending(transaction.id);
+            await showSyncModal();
+            updateBanner();
+          } catch (error) {
+            console.error('Offline POS: Could not sync transaction', error);
+            if (window.toastr) toastr.error('Could not sync this offline sale.');
+          } finally {
+            syncOne.disabled = false;
+            syncOne.textContent = 'Sync';
+          }
+        });
+        row.appendChild(syncOne);
+
+        const discard = document.createElement('button');
+        discard.type = 'button';
+        discard.className = 'btn btn-xs btn-danger';
+        discard.textContent = 'Discard';
+        discard.style.marginLeft = '8px';
+        discard.addEventListener('click', function () {
+          deleteOfflineTransaction(transaction.id).then(showSyncModal).catch(console.error);
+        });
+        row.appendChild(discard);
+      }
+
+      if (transaction.status === 'failed') {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'btn btn-xs btn-success';
+        retry.textContent = 'Retry';
+        retry.style.marginLeft = '8px';
+        retry.addEventListener('click', async function () {
+          retry.disabled = true;
+          retry.textContent = 'Retrying...';
+          try {
+            await resetTransactionForRetry(transaction.id);
+            await syncPending(transaction.id);
+            await showSyncModal();
+            updateBanner();
+          } catch (error) {
+            console.error('Offline POS: Could not retry transaction', error);
+            if (window.toastr) toastr.error('Could not retry this offline sale.');
+          } finally {
+            retry.disabled = false;
+            retry.textContent = 'Retry';
+          }
+        });
+        row.appendChild(retry);
+
+        const discard = document.createElement('button');
+        discard.type = 'button';
+        discard.className = 'btn btn-xs btn-danger';
+        discard.textContent = 'Discard';
+        discard.style.marginLeft = '8px';
+        discard.addEventListener('click', function () {
+          deleteOfflineTransaction(transaction.id).then(showSyncModal).catch(console.error);
+        });
+        row.appendChild(discard);
+      }
+
+      if (transaction.status === 'conflict') {
         const edit = document.createElement('button');
         edit.type = 'button';
         edit.className = 'btn btn-xs btn-primary';
@@ -472,7 +646,7 @@
     });
   }
 
-  async function syncPending() {
+  async function syncPending(transactionId) {
     if (isOffline() || syncInProgress) return;
 
     if (navigator.locks?.request) {
@@ -480,7 +654,7 @@
         if (!lock || isOffline()) return;
         syncInProgress = true;
         try {
-          await processSyncQueue();
+          await processSyncQueue(transactionId);
         } finally {
           syncInProgress = false;
           updateBanner();
@@ -499,7 +673,7 @@
       lease = JSON.parse(localStorage.getItem(leaseKey) || 'null');
       if (lease?.owner !== syncOwnerId) return;
     } catch (error) {
-      return processSyncQueue();
+      return processSyncQueue(transactionId);
     }
 
     syncInProgress = true;
@@ -515,7 +689,7 @@
     }, 30000);
 
     try {
-      await processSyncQueue();
+      await processSyncQueue(transactionId);
     } finally {
       clearInterval(renewLease);
       syncInProgress = false;
@@ -529,9 +703,27 @@
     }
   }
 
-  async function processSyncQueue() {
+  async function getTransactionById(id) {
+    const db = await openDB();
+    return new Promise(function (resolve, reject) {
+      const tx = db.transaction(STORE, 'readonly');
+      const request = tx.objectStore(STORE).get(id);
+      request.onsuccess = function () { resolve(request.result || null); };
+      request.onerror = function () { reject(request.error); };
+    });
+  }
+
+  async function processSyncQueue(transactionId) {
     if (isOffline()) return;
-    const transactions = await getPendingTransactions();
+    let transactions;
+    if (transactionId) {
+      const transaction = await getTransactionById(transactionId);
+      transactions = transaction && ['pending', 'syncing'].includes(transaction.status)
+        ? [transaction]
+        : [];
+    } else {
+      transactions = await getPendingTransactions();
+    }
     if (!transactions.length) return;
 
     ensureBanner();
@@ -613,24 +805,73 @@
     });
   }
 
-  function buildOfflineReceipt(transaction) {
+  async function buildOfflineReceipt(transaction) {
     const payload = transaction.payload || {};
-    const products = Object.values(payload.products || {});
-    const total = products.reduce(function (sum, line) {
-      return sum + (Number(line.quantity || 0) * Number(line.unit_price_inc_tax || line.unit_price || 0));
-    }, 0);
+    const products = Object.values(payload.products || {}).filter(function (line) {
+      return line && typeof line === 'object';
+    });
+
+    const settings = (await getAllRecords('business_settings'))[0] || {};
+    const business = settings.business || {};
+    const location = settings.location || {};
+    const customers = await getAllRecords('customers');
+    const customer = customers.find(function (item) {
+      return String(item.id) === String(payload.contact_id);
+    });
+    const cachedProducts = await getAllRecords('products');
+
+    const escapeHtml = function (value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, function (character) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character];
+      });
+    };
+    const numberValue = function (value) {
+      return Number(String(value == null ? 0 : value).replace(/,/g, '').trim()) || 0;
+    };
+    const currencySymbol = business.currency_symbol || business.currency || '';
+    const formatAmount = function (value) {
+      return escapeHtml(currencySymbol + ' ' + numberValue(value).toFixed(2));
+    };
 
     const rows = products.map(function (line) {
-      return '<tr><td>' + (line.variation_id || '') + '</td><td>' + (line.quantity || 1) + '</td><td>' + (Number(line.unit_price_inc_tax || line.unit_price || 0).toFixed(2)) + '</td></tr>';
+      const cachedProduct = cachedProducts.find(function (item) {
+        return String(item.variation_id || item.id) === String(line.variation_id || line.product_id);
+      });
+      const name = cachedProduct?.name || line.product_name || line.name || ('Variation ' + (line.variation_id || line.product_id || ''));
+      const quantity = numberValue(line.quantity || 1);
+      const unitPrice = numberValue(line.unit_price_inc_tax || line.unit_price);
+      return '<tr><td><strong>' + escapeHtml(name) + '</strong><br><small>' + escapeHtml(line.variation_id || line.product_id || '') + '</small></td><td>' + quantity.toFixed(2) + '</td><td align="right">' + formatAmount(unitPrice) + '</td><td align="right">' + formatAmount(quantity * unitPrice) + '</td></tr>';
     }).join('');
 
-    return '<div style="max-width:320px;font-family:sans-serif"><h3>Offline Sale</h3><p>Client ID: ' + transaction.id + '</p><table width="100%"><thead><tr><th align="left">Item</th><th>Qty</th><th align="right">Price</th></tr></thead><tbody>' + rows + '</tbody></table><hr><strong>Total: ' + total.toFixed(2) + '</strong><p>This receipt will remain marked offline until synchronized.</p></div>';
+    const payment = Array.isArray(payload.payment) ? payload.payment : Object.values(payload.payment || {});
+    const paymentRows = payment.map(function (line) {
+      return '<tr><td>' + escapeHtml(line.method || 'Payment') + '</td><td align="right">' + formatAmount(line.amount) + '</td></tr>';
+    }).join('');
+
+    const paid = payment.reduce(function (sum, line) { return sum + numberValue(line.amount); }, 0);
+    const invoiceTotal = numberValue(payload.final_total) || products.reduce(function (sum, line) {
+      return sum + numberValue(line.quantity) * numberValue(line.unit_price_inc_tax || line.unit_price);
+    }, 0);
+    const changeReturn = numberValue(payload.change_return);
+    const balanceDue = Math.max(0, invoiceTotal - paid + changeReturn);
+
+    const businessName = business.name || 'UltimatePOS';
+    const locationName = location.name || location.location_name || '';
+    const locationAddress = [location.landmark, location.city, location.state, location.country].filter(Boolean).join(', ');
+    const customerName = customer?.name || customer?.supplier_business_name || 'Walk-in Customer';
+    const customerMobile = customer?.mobile || '';
+
+    return '<!doctype html><html><head><meta charset="utf-8"><title>Offline Invoice ' + escapeHtml(transaction.id) + '</title><style>@media print{body{margin:0}.offline-actions{display:none}}body{font-family:Arial,sans-serif;color:#111;max-width:420px;margin:0 auto;padding:18px}.header{text-align:center;border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:12px}.header h1{font-size:18px;margin:0 0 4px}.header p{margin:2px 0;font-size:12px}.meta{display:flex;justify-content:space-between;gap:12px;font-size:12px}.meta div{width:50%}table{width:100%;border-collapse:collapse;font-size:12px;margin-top:12px}th{border-bottom:1px solid #333;padding:6px 4px;text-align:left}td{border-bottom:1px dotted #bbb;padding:6px 4px}tfoot td{border:0}.totals td:first-child{text-align:right}.status{margin-top:14px;border:1px dashed #333;padding:8px;text-align:center;font-weight:bold}.offline-actions{text-align:center;margin:14px 0}</style></head><body><div class="offline-actions"><button onclick="window.print()">Print Invoice</button></div><div class="header"><h1>' + escapeHtml(businessName) + '</h1>' + (locationName ? '<p>' + escapeHtml(locationName) + '</p>' : '') + (locationAddress ? '<p>' + escapeHtml(locationAddress) + '</p>' : '') + '</div><div class="meta"><div><strong>Customer</strong><br>' + escapeHtml(customerName) + (customerMobile ? '<br>' + escapeHtml(customerMobile) : '') + '</div><div><strong>Offline Invoice</strong><br>' + escapeHtml(transaction.created_at) + '<br>ID: ' + escapeHtml(transaction.id) + '</div></div><table><thead><tr><th>Item</th><th>Qty</th><th align="right">Price</th><th align="right">Amount</th></tr></thead><tbody>' + rows + '</tbody></table><table class="totals"><tbody><tr><td>Subtotal / Total</td><td align="right"><strong>' + formatAmount(invoiceTotal) + '</strong></td></tr></tbody></table><table><tbody>' + paymentRows + '<tr><td>Change</td><td align="right">' + formatAmount(changeReturn) + '</td></tr><tr><td>Balance due</td><td align="right"><strong>' + formatAmount(balanceDue) + '</strong></td></tr></tbody></table><div class="status">OFFLINE - NOT YET SYNCHRONIZED</div><p style="text-align:center;font-size:11px">Keep this invoice and client ID until synchronization completes.</p></body></html>';
   }
 
   function printOfflineReceipt(html) {
-    const printWindow = window.open('', '_blank', 'width=400,height=600');
+    const printWindow = window.open('', '_blank', 'width=420,height=700');
     if (!printWindow) return;
-    printWindow.document.write('<html><body>' + html + '<script>window.onload=function(){window.print()}<\/script></body></html>');
+    const documentHtml = /^\s*<!doctype html/i.test(html)
+      ? html.replace(/<\/body>\s*<\/html>\s*$/i, '<script>window.onload=function(){window.print()}<\/script></body></html>')
+      : '<html><head><meta charset="utf-8"></head><body>' + html + '<script>window.onload=function(){window.print()}<\/script></body></html>';
+    printWindow.document.open();
+    printWindow.document.write(documentHtml);
     printWindow.document.close();
   }
 
@@ -807,6 +1048,33 @@
     await saveOfflineCartSnapshot();
   }
 
+  async function validateOfflineCreditLimit(payload) {
+    if (!payload || payload.is_credit_sale == 1) return;
+
+    const customerId = payload.contact_id;
+    if (!customerId) return;
+
+    const customers = await getAllRecords('customers');
+    const customer = customers.find(function (item) {
+      return String(item.id) === String(customerId);
+    });
+    if (!customer || customer.credit_limit == null || customer.credit_limit === '') return;
+
+    const finalTotal = Number(String(payload.final_total || 0).replace(/,/g, '').trim());
+    const creditLimit = Number(String(customer.credit_limit).replace(/,/g, '').trim());
+    const payments = Array.isArray(payload.payment) ? payload.payment : Object.values(payload.payment || {});
+    const paid = payments.reduce(function (sum, payment) {
+      return sum + Number(String(payment?.amount || 0).replace(/,/g, '').trim());
+    }, 0);
+    const unpaid = Math.max(0, finalTotal - paid);
+    const existingBalance = Number(String(customer.balance || 0).replace(/,/g, '').trim());
+    const totalOutstanding = Math.max(0, existingBalance) + unpaid;
+
+    if (totalOutstanding > creditLimit) {
+      throw new Error('Customer credit limit exceeded. Maximum allowed credit: ' + creditLimit + '. Current outstanding including this sale: ' + totalOutstanding + '.');
+    }
+  }
+
   async function saveOfflineSale(form) {
     const payload = formToObject(form);
     const result = await queueOfflineSale(payload);
@@ -818,6 +1086,14 @@
   }
 
   async function queueOfflineSale(payload) {
+    payload = normalizeOfflinePayload(payload);
+    const invoiceWindow = window.open('', '_blank', 'width=420,height=700');
+    try {
+      await validateOfflineCreditLimit(payload);
+    } catch (error) {
+      if (invoiceWindow) invoiceWindow.close();
+      throw error;
+    }
     const transaction = {
       id: uuid(),
       business_id: document.body.dataset.businessId || null,
@@ -831,7 +1107,7 @@
     };
     await putTransaction(transaction);
 
-    const offlineReceipt = buildOfflineReceipt(transaction);
+    const offlineReceipt = await buildOfflineReceipt(transaction);
     await putRecord('receipts', {
       transaction_id: transaction.id,
       html: offlineReceipt,
@@ -844,6 +1120,12 @@
       navigator.serviceWorker.ready.then(function (registration) {
         registration.sync.register('pos-sync').catch(console.error);
       }).catch(console.error);
+    }
+
+    if (invoiceWindow) {
+      invoiceWindow.document.open();
+      invoiceWindow.document.write('<html><head><title>Offline Invoice</title></head><body>' + offlineReceipt + '<script>window.onload=function(){window.print()}<\/script></body></html>');
+      invoiceWindow.document.close();
     }
 
     window.dispatchEvent(new CustomEvent('pos:offline:sale-saved', { detail: transaction }));
@@ -891,6 +1173,30 @@
             if (typeof options.success === 'function') options.success(results, 'success', null);
             if (typeof options.complete === 'function') options.complete(null, 'success');
             deferred.resolve(results);
+          }).catch(function (error) {
+            if (typeof options.error === 'function') options.error(null, 'error', error.message);
+            deferred.reject(error);
+          });
+          const promise = deferred.promise();
+          promise.abort = function () {};
+          return promise;
+        }
+
+        if (method === 'GET' && requestPath.includes('/sells/pos/get-recent-transactions')) {
+          const query = typeof options.data === 'string'
+            ? new URLSearchParams(options.data).get('status') || 'final'
+            : String(options.data?.status || 'final');
+          const deferred = $.Deferred();
+          getRecord('recent_transactions', query).then(function (cached) {
+            if (cached?.html) {
+              if (typeof options.success === 'function') options.success(cached.html, 'success', null);
+              if (typeof options.complete === 'function') options.complete(null, 'success');
+              deferred.resolve(cached.html);
+            } else {
+              if (typeof options.error === 'function') options.error(null, 'error', 'No cached recent transactions');
+              if (typeof options.complete === 'function') options.complete(null, 'error');
+              deferred.reject(new Error('No cached recent transactions'));
+            }
           }).catch(function (error) {
             if (typeof options.error === 'function') options.error(null, 'error', error.message);
             deferred.reject(error);
@@ -955,6 +1261,21 @@
           });
           return deferred.promise();
         }
+      }
+
+      if (method === 'GET' && requestPath.includes('/sells/pos/get-recent-transactions')) {
+        const status = typeof options.data === 'string'
+          ? new URLSearchParams(options.data).get('status') || 'final'
+          : String(options.data?.status || 'final');
+        const originalSuccess = options.success;
+        options.success = function (html) {
+          putRecord('recent_transactions', {
+            id: status,
+            html: html,
+            updated_at: new Date().toISOString()
+          }).catch(console.error);
+          if (typeof originalSuccess === 'function') originalSuccess.apply(this, arguments);
+        };
       }
 
       return originalAjax.apply($, arguments);
@@ -1084,7 +1405,9 @@
         event.stopImmediatePropagation();
         saveOfflineSale(form).catch(function (error) {
           console.error(error);
-          alert('Could not save this sale offline. Please do not close the POS.');
+          const message = error?.message || 'Could not save this sale offline. Please do not close the POS.';
+          if (window.toastr) toastr.error(message);
+          else alert(message);
         });
       }, true);
     }

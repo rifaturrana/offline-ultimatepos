@@ -90,6 +90,8 @@ class OfflineSyncController extends Controller
                 'contacts.email',
                 'contacts.customer_group_id',
                 'customer_groups.amount as discount_percent',
+                'contacts.credit_limit',
+                'contacts.balance',
                 'customer_groups.price_calculation_type',
                 'customer_groups.selling_price_group_id'
             )
@@ -134,6 +136,42 @@ class OfflineSyncController extends Controller
         }
 
         $payload = $request->input('transaction');
+        if (is_array($payload) && isset($payload['products']) && is_array($payload['products'])) {
+            $products = [];
+            foreach ($payload['products'] as $product) {
+                if (!is_array($product) || empty($product)) {
+                    continue;
+                }
+
+                $arrayLengths = [];
+                foreach ($product as $value) {
+                    if (is_array($value)) {
+                        $arrayLengths[] = count($value);
+                    }
+                }
+
+                if (empty($arrayLengths)) {
+                    $products[] = $product;
+                    continue;
+                }
+
+                $rowCount = max($arrayLengths);
+                for ($index = 0; $index < $rowCount; $index++) {
+                    $row = [];
+                    foreach ($product as $field => $value) {
+                        if (is_array($value)) {
+                            $row[$field] = $value[$index] ?? ($value[0] ?? '');
+                        } else {
+                            $row[$field] = $value;
+                        }
+                    }
+                    if (!empty($row['product_id']) || !empty($row['variation_id'])) {
+                        $products[] = $row;
+                    }
+                }
+            }
+            $payload['products'] = array_values($products);
+        }
         if (!is_array($payload) || empty($payload['products'])) {
             return response()->json(['success' => false, 'message' => 'Invalid offline transaction payload'], 422);
         }
@@ -198,14 +236,27 @@ class OfflineSyncController extends Controller
                 'message' => $message,
             ], $conflict ? 409 : 422);
         } catch (\Throwable $e) {
+            report($e);
+            $message = 'Server could not create the sale';
+            if (config('app.debug')) {
+                $message = $e->getMessage();
+            }
             DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
                 'status' => 'failed',
-                'response' => json_encode(['message' => $e->getMessage()]),
+                'response' => json_encode([
+                    'message' => $message,
+                    'exception' => get_class($e),
+                    'file' => $e->getFile(),
+                    'line' => $e->getLine(),
+                ]),
                 'updated_at' => now(),
             ]);
-
-            report($e);
-            return response()->json(['success' => false, 'message' => 'Server could not create the sale'], 500);
+            return response()->json([
+                'success' => false,
+                'conflict' => false,
+                'conflict_type' => null,
+                'message' => $message,
+            ], 500);
         }
     }
 }
