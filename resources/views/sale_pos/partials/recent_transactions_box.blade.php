@@ -24,6 +24,7 @@
 				<li class=""><a href="#tab_quotation" data-toggle="tab" aria-expanded="false"><b><i class="fa fa-terminal"></i> @lang('lang_v1.quotation')</b></a></li>
 				
 				<li class=""><a href="#tab_draft" data-toggle="tab" aria-expanded="false"><b><i class="fa fa-terminal"></i> @lang('sale.draft')</b></a></li>
+				<li class="offline-transactions-tab" style="display:none"><a href="#tab_offline_sidebar" data-toggle="tab" aria-expanded="false"><b><i class="fa fa-cloud-download"></i> Offline Transactions</b></a></li>
 			</ul>
 			<div class="tab-content">
 				<div class="tab-pane active" id="tab_final">
@@ -31,6 +32,8 @@
 				<div class="tab-pane" id="tab_quotation">
 				</div>
 				<div class="tab-pane" id="tab_draft">
+				</div>
+				<div class="tab-pane" id="tab_offline_sidebar">
 				</div>
 			</div>
 		</div>

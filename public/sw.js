@@ -5,8 +5,8 @@
  * Edit webpack.mix.js configuration instead
  */
 
-const CACHE_NAME = 'ultimatepos-v3';
-const OFFLINE_CACHE_NAME = 'ultimatepos-offline-v3';
+const CACHE_NAME = 'ultimatepos-v6';
+const OFFLINE_CACHE_NAME = 'ultimatepos-offline-v6';
 
 // Precached static assets (will be injected by Workbox)
 self.__WB_MANIFEST = self.__WB_MANIFEST || [];
@@ -217,16 +217,6 @@ self.addEventListener('install', event => {
     })
   );
 
-  if ('periodicSync' in self.registration) {
-    event.waitUntil(
-      self.registration.periodicSync.register('pos-periodic-sync', {
-        minInterval: 15 * 60 * 1000
-      }).catch(function (error) {
-        console.warn('SW: Periodic sync registration unavailable', error);
-      })
-    );
-  }
-
   // Force activation
   self.skipWaiting();
 });
@@ -244,7 +234,17 @@ self.addEventListener('activate', event => {
           .filter(name => name !== CACHE_NAME && name !== OFFLINE_CACHE_NAME)
           .map(name => caches.delete(name))
       );
-    }).then(() => self.clients.claim())
+    }).then(() => self.clients.claim()).then(async () => {
+      if ('periodicSync' in self.registration) {
+        try {
+          await self.registration.periodicSync.register('pos-periodic-sync', {
+            minInterval: 15 * 60 * 1000
+          });
+        } catch (error) {
+          console.warn('SW: Periodic sync registration unavailable', error);
+        }
+      }
+    })
   );
 });
 

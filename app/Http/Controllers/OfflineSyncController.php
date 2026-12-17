@@ -37,6 +37,7 @@ class OfflineSyncController extends Controller
 
         $products = DB::table('variations')
             ->join('products', 'variations.product_id', '=', 'products.id')
+            ->leftJoin('units', 'products.unit_id', '=', 'units.id')
             ->leftJoin('tax_rates', 'tax_rates.id', '=', 'products.tax')
             ->leftJoin('res_product_modifier_sets', 'res_product_modifier_sets.product_id', '=', 'products.id')
             ->leftJoin('variation_location_details', function ($join) use ($locationId) {
@@ -54,14 +55,20 @@ class OfflineSyncController extends Controller
                 'variations.id as variation_id',
                 'products.name',
                 'products.type',
+                'products.category_id',
+                'products.sub_category_id',
+                'products.brand_id',
+                'products.image as product_image',
                 'products.enable_stock',
                 'products.enable_sr_no',
                 'products.sku',
                 'variations.sub_sku',
+                'variations.name as variation',
                 'variations.sell_price_inc_tax',
                 'variations.default_sell_price as sell_price_exc_tax',
                 'variations.default_sell_price',
                 'products.tax as tax_id',
+                'units.short_name as unit',
                 'variations.product_variation_id',
                 'tax_rates.amount as tax_percent',
                 DB::raw('MAX(CASE WHEN res_product_modifier_sets.modifier_set_id IS NULL THEN 0 ELSE 1 END) as has_modifiers'),
@@ -69,9 +76,10 @@ class OfflineSyncController extends Controller
             )
             ->groupBy(
                 'products.id', 'variations.id', 'products.name', 'products.type',
-                'products.enable_stock', 'products.enable_sr_no', 'products.sku', 'variations.sub_sku',
+                'products.category_id', 'products.sub_category_id', 'products.brand_id', 'products.image',
+                'products.enable_stock', 'products.enable_sr_no', 'products.sku', 'variations.sub_sku', 'variations.name',
                 'variations.sell_price_inc_tax', 'variations.default_sell_price',
-                'products.tax', 'variations.product_variation_id', 'tax_rates.amount'
+                'products.tax', 'units.short_name', 'variations.product_variation_id', 'tax_rates.amount'
             )
             ->orderBy('products.name')
             ->limit(10000)
