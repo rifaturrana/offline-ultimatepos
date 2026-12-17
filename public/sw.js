@@ -5,8 +5,8 @@
  * Edit webpack.mix.js configuration instead
  */
 
-const CACHE_NAME = 'ultimatepos-v6';
-const OFFLINE_CACHE_NAME = 'ultimatepos-offline-v6';
+const CACHE_NAME = 'ultimatepos-v7';
+const OFFLINE_CACHE_NAME = 'ultimatepos-offline-v7';
 
 // Precached static assets (will be injected by Workbox)
 self.__WB_MANIFEST = self.__WB_MANIFEST || [];
@@ -195,6 +195,7 @@ self.addEventListener('install', event => {
     caches.open(CACHE_NAME).then(cache => {
       // Precache the POS shell assets that are required to remain usable offline
       cache.addAll([
+        '/offline.html',
         '/js/pos-offline.js',
         '/js/pos.js',
         '/js/product.js',

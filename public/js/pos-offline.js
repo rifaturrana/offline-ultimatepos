@@ -336,7 +336,7 @@
     banner.setAttribute('role', 'region');
     banner.setAttribute('aria-label', 'Offline POS status');
     banner.style.cssText = 'position:relative;z-index:5;width:100%;padding:6px 12px;display:none;align-items:center;justify-content:space-between;gap:12px;background:#f8fafc;border-bottom:1px solid #dbe2ea;font-size:13px;';
-    banner.innerHTML = '<span id="offline-pos-status" role="status" aria-live="polite">Online</span><span style="display:flex;align-items:center;gap:8px;flex-shrink:0"><button type="button" id="offline-pos-sync" class="btn btn-xs btn-primary">Sync now</button><button type="button" id="offline-pos-details" class="btn btn-xs btn-default" aria-label="Open sync details">Details</button></span>';
+    banner.innerHTML = '<span id="offline-pos-status" role="status" aria-live="polite">Online</span><span style="display:flex;align-items:center;gap:8px;flex-shrink:0"><button type="button" id="offline-pos-continue" class="btn btn-xs btn-primary" style="display:none">Continue with POS Create</button><button type="button" id="offline-pos-install" class="btn btn-xs btn-default" style="display:none">Install POS</button><button type="button" id="offline-pos-sync" class="btn btn-xs btn-primary">Sync now</button><button type="button" id="offline-pos-details" class="btn btn-xs btn-default" aria-label="Open sync details">Details</button></span>';
 
     const form = document.getElementById('add_pos_sell_form');
     const scrollContainer = document.getElementById('scrollable-container');
@@ -361,6 +361,18 @@
       });
     });
     document.getElementById('offline-pos-details').addEventListener('click', showSyncModal);
+    document.getElementById('offline-pos-continue').addEventListener('click', function () {
+      window.location.href = '/pos/create';
+    });
+    document.getElementById('offline-pos-install').addEventListener('click', function () {
+      if (window.offlinePosInstallPrompt) {
+        window.offlinePosInstallPrompt.prompt();
+        window.offlinePosInstallPrompt.userChoice.finally(function () {
+          window.offlinePosInstallPrompt = null;
+          updateBanner();
+        });
+      }
+    });
   }
 
   async function resetTransactionForRetry(id) {
@@ -757,9 +769,16 @@
       banner.style.display = isPOSPage || !online || pending > 0 || failed > 0 ? 'flex' : 'none';
       banner.style.background = online ? '#f8fafc' : '#fff1f2';
       banner.style.color = online ? '#334155' : '#9f1239';
-      status.textContent = (syncInProgress ? 'Syncing offline sales' : online ? 'Online' : 'Offline - sales are saved locally')
+      status.textContent = (syncInProgress
+        ? 'Syncing saved offline sales'
+        : online
+          ? 'Online - POS is connected'
+          : 'You are offline. POS is still usable and sales are saved on this device.')
         + (pending ? ' | ' + pending + ' pending' : '')
         + (failed ? ' | ' + failed + ' need attention' : '');
+
+      const continueButton = document.getElementById('offline-pos-continue');
+      if (continueButton) continueButton.style.display = online ? 'none' : 'inline-block';
 
       const button = document.getElementById('offline-pos-sync');
       if (button) {
@@ -769,7 +788,9 @@
     }).catch(function () {
       banner.style.display = isPOSPage || !online ? 'flex' : 'none';
       banner.style.background = online ? '#f8fafc' : '#fff1f2';
-      status.textContent = online ? 'Online' : 'Offline - sales are saved locally';
+      status.textContent = online
+        ? 'Online - POS is connected'
+        : 'You are offline. POS is still usable and sales are saved on this device.';
     });
 
     if (!isPOSPage) {
@@ -784,8 +805,8 @@
     if (!manual && lastConnectivityState === online) return;
     lastConnectivityState = online;
     const message = online
-      ? 'Connection restored. Offline sales will sync now.'
-      : 'Connection lost. POS sales will be saved locally.';
+      ? 'Connection restored. Saved offline sales will sync automatically.'
+      : 'You are offline. Continue using POS; sales will be saved on this device.';
     if (window.toastr) {
       if (online) toastr.success(message);
       else toastr.warning(message);
@@ -1589,7 +1610,46 @@
     window.restoreOfflineCart = restoreOfflineCart;
   }
 
+  function ensureGlobalInstallBanner() {
+    if (window.matchMedia('(display-mode: standalone)').matches) return;
+    if (document.getElementById('pos-pwa-install-banner')) return;
+
+    const userAgent = navigator.userAgent || navigator.vendor || '';
+    const isIos = /iPad|iPhone|iPod/.test(userAgent) && !window.MSStream;
+    const isSafari = /Safari/.test(userAgent) && !/Chrome|CriOS|FxiOS|Edg/.test(userAgent);
+    if (!isIos && !isSafari && !('serviceWorker' in navigator)) return;
+
+    const banner = document.createElement('div');
+    banner.id = 'pos-pwa-install-banner';
+    banner.setAttribute('role', 'region');
+    banner.setAttribute('aria-label', 'Install UltimatePOS');
+    banner.style.cssText = 'position:fixed;z-index:9999;left:12px;right:12px;bottom:12px;max-width:420px;margin:auto;padding:10px 12px;background:#fff;border:1px solid #dbe2ea;border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.18);display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px';
+    banner.innerHTML = '<span id="pos-pwa-install-label">Install UltimatePOS for quick access</span><span style="display:flex;gap:6px"><button type="button" id="pos-pwa-install-button" class="btn btn-xs btn-primary" style="display:none">Install</button><button type="button" id="pos-pwa-install-close" class="btn btn-xs btn-default" aria-label="Close install prompt">&times;</button></span>';
+    document.body.appendChild(banner);
+
+    document.getElementById('pos-pwa-install-close').addEventListener('click', function () {
+      banner.remove();
+    });
+
+    const installButton = document.getElementById('pos-pwa-install-button');
+    installButton.addEventListener('click', function () {
+      if (window.offlinePosInstallPrompt) {
+        window.offlinePosInstallPrompt.prompt();
+      } else if (isIos || isSafari) {
+        window.alert('In Safari, tap Share, then choose "Add to Home Screen".');
+      }
+    });
+
+    if (isIos || isSafari) {
+      const label = document.getElementById('pos-pwa-install-label');
+      label.textContent = 'Add UltimatePOS to your home screen';
+      installButton.textContent = 'How';
+      installButton.style.display = 'inline-block';
+    }
+  }
+
   function init() {
+    ensureGlobalInstallBanner();
     ensureBanner();
     ensureSyncModal();
     initSyncLeader();
@@ -1641,6 +1701,28 @@
         });
       }, true);
     }
+
+    window.addEventListener('beforeinstallprompt', function (event) {
+      event.preventDefault();
+      window.offlinePosInstallPrompt = event;
+      const installButton = document.getElementById('offline-pos-install');
+      if (installButton) installButton.style.display = 'inline-block';
+
+      const globalInstallButton = document.getElementById('pos-pwa-install-button');
+      if (globalInstallButton) {
+        globalInstallButton.textContent = 'Install';
+        globalInstallButton.style.display = 'inline-block';
+      }
+    });
+
+    window.addEventListener('appinstalled', function () {
+      window.offlinePosInstallPrompt = null;
+      const installButton = document.getElementById('offline-pos-install');
+      if (installButton) installButton.style.display = 'none';
+
+      const globalBanner = document.getElementById('pos-pwa-install-banner');
+      if (globalBanner) globalBanner.remove();
+    });
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').then(function (registration) {
