@@ -184,6 +184,14 @@ class OfflineSyncController extends Controller
             return response()->json(['success' => false, 'message' => 'Invalid offline transaction payload'], 422);
         }
 
+        $payload['status'] = !empty($payload['status']) ? $payload['status'] : 'final';
+        foreach ($payload['products'] as &$product) {
+            if (is_array($product) && (empty($product['tax_id']) || trim((string) $product['tax_id']) === '')) {
+                $product['tax_id'] = null;
+            }
+        }
+        unset($product);
+
         if ($existing) {
             DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
                 'status' => 'syncing',

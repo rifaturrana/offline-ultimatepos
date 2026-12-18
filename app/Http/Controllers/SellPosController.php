@@ -333,6 +333,7 @@ class SellPosController extends Controller
 
         try {
             $input = $request->except('_token');
+            $input['status'] = $input['status'] ?? 'final';
 
             $input['is_quotation'] = 0;
             //status is send as quotation from Add sales screen.

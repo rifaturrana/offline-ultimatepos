@@ -336,7 +336,7 @@
     banner.setAttribute('role', 'region');
     banner.setAttribute('aria-label', 'Offline POS status');
     banner.style.cssText = 'position:relative;z-index:5;width:100%;padding:6px 12px;display:none;align-items:center;justify-content:space-between;gap:12px;background:#f8fafc;border-bottom:1px solid #dbe2ea;font-size:13px;';
-    banner.innerHTML = '<span id="offline-pos-status" role="status" aria-live="polite">Online</span><span style="display:flex;align-items:center;gap:8px;flex-shrink:0"><button type="button" id="offline-pos-continue" class="btn btn-xs btn-primary" style="display:none">Continue with POS Create</button><button type="button" id="offline-pos-install" class="btn btn-xs btn-default" style="display:none">Install POS</button><button type="button" id="offline-pos-sync" class="btn btn-xs btn-primary">Sync now</button><button type="button" id="offline-pos-details" class="btn btn-xs btn-default" aria-label="Open sync details">Details</button></span>';
+    banner.innerHTML = '<span id="offline-pos-status" role="status" aria-live="polite">Online</span><span style="display:flex;align-items:center;gap:8px;flex-shrink:0"><button type="button" id="offline-pos-continue" class="btn btn-xs btn-primary" style="display:none">Continue with POS Create</button><button type="button" id="offline-pos-sync" class="btn btn-xs btn-primary">Sync now</button><button type="button" id="offline-pos-details" class="btn btn-xs btn-default" aria-label="Open sync details">Details</button></span>';
 
     const form = document.getElementById('add_pos_sell_form');
     const scrollContainer = document.getElementById('scrollable-container');
@@ -363,11 +363,6 @@
     document.getElementById('offline-pos-details').addEventListener('click', showSyncModal);
     document.getElementById('offline-pos-continue').addEventListener('click', function () {
       window.location.href = '/pos/create';
-    });
-    document.getElementById('offline-pos-install').addEventListener('click', function () {
-      if (window.promptPwaInstall && window.promptPwaInstall()) {
-        updateBanner();
-      }
     });
   }
 
@@ -1658,21 +1653,6 @@
         });
       }, true);
     }
-
-    window.addEventListener('beforeinstallprompt', function (event) {
-      event.preventDefault();
-      window.offlinePosInstallPrompt = event;
-      const installButton = document.getElementById('offline-pos-install');
-      if (installButton) installButton.style.display = 'inline-block';
-
-    });
-
-    window.addEventListener('appinstalled', function () {
-      window.offlinePosInstallPrompt = null;
-      const installButton = document.getElementById('offline-pos-install');
-      if (installButton) installButton.style.display = 'none';
-
-    });
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').then(function (registration) {
