@@ -7,6 +7,7 @@
 
         <!-- CSRF Token -->
         <meta name="csrf-token" content="{{ csrf_token() }}">
+        @include('layouts.partials.pwa-head')
 
         <title>@yield('title')</title>
 

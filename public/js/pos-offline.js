@@ -365,12 +365,8 @@
       window.location.href = '/pos/create';
     });
     document.getElementById('offline-pos-install').addEventListener('click', function () {
-      if (window.offlinePosInstallPrompt) {
-        window.offlinePosInstallPrompt.prompt();
-        window.offlinePosInstallPrompt.userChoice.finally(function () {
-          window.offlinePosInstallPrompt = null;
-          updateBanner();
-        });
+      if (window.promptPwaInstall && window.promptPwaInstall()) {
+        updateBanner();
       }
     });
   }
@@ -1610,46 +1606,7 @@
     window.restoreOfflineCart = restoreOfflineCart;
   }
 
-  function ensureGlobalInstallBanner() {
-    if (window.matchMedia('(display-mode: standalone)').matches) return;
-    if (document.getElementById('pos-pwa-install-banner')) return;
-
-    const userAgent = navigator.userAgent || navigator.vendor || '';
-    const isIos = /iPad|iPhone|iPod/.test(userAgent) && !window.MSStream;
-    const isSafari = /Safari/.test(userAgent) && !/Chrome|CriOS|FxiOS|Edg/.test(userAgent);
-    if (!isIos && !isSafari && !('serviceWorker' in navigator)) return;
-
-    const banner = document.createElement('div');
-    banner.id = 'pos-pwa-install-banner';
-    banner.setAttribute('role', 'region');
-    banner.setAttribute('aria-label', 'Install UltimatePOS');
-    banner.style.cssText = 'position:fixed;z-index:9999;left:12px;right:12px;bottom:12px;max-width:420px;margin:auto;padding:10px 12px;background:#fff;border:1px solid #dbe2ea;border-radius:8px;box-shadow:0 8px 24px rgba(15,23,42,.18);display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px';
-    banner.innerHTML = '<span id="pos-pwa-install-label">Install UltimatePOS for quick access</span><span style="display:flex;gap:6px"><button type="button" id="pos-pwa-install-button" class="btn btn-xs btn-primary" style="display:none">Install</button><button type="button" id="pos-pwa-install-close" class="btn btn-xs btn-default" aria-label="Close install prompt">&times;</button></span>';
-    document.body.appendChild(banner);
-
-    document.getElementById('pos-pwa-install-close').addEventListener('click', function () {
-      banner.remove();
-    });
-
-    const installButton = document.getElementById('pos-pwa-install-button');
-    installButton.addEventListener('click', function () {
-      if (window.offlinePosInstallPrompt) {
-        window.offlinePosInstallPrompt.prompt();
-      } else if (isIos || isSafari) {
-        window.alert('In Safari, tap Share, then choose "Add to Home Screen".');
-      }
-    });
-
-    if (isIos || isSafari) {
-      const label = document.getElementById('pos-pwa-install-label');
-      label.textContent = 'Add UltimatePOS to your home screen';
-      installButton.textContent = 'How';
-      installButton.style.display = 'inline-block';
-    }
-  }
-
   function init() {
-    ensureGlobalInstallBanner();
     ensureBanner();
     ensureSyncModal();
     initSyncLeader();
@@ -1708,11 +1665,6 @@
       const installButton = document.getElementById('offline-pos-install');
       if (installButton) installButton.style.display = 'inline-block';
 
-      const globalInstallButton = document.getElementById('pos-pwa-install-button');
-      if (globalInstallButton) {
-        globalInstallButton.textContent = 'Install';
-        globalInstallButton.style.display = 'inline-block';
-      }
     });
 
     window.addEventListener('appinstalled', function () {
@@ -1720,8 +1672,6 @@
       const installButton = document.getElementById('offline-pos-install');
       if (installButton) installButton.style.display = 'none';
 
-      const globalBanner = document.getElementById('pos-pwa-install-banner');
-      if (globalBanner) globalBanner.remove();
     });
 
     if ('serviceWorker' in navigator) {
