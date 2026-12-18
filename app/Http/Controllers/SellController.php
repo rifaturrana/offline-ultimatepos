@@ -747,6 +747,19 @@ class SellController extends Controller
 
         $sell = $query->firstOrFail();
 
+        $courierShipment = \App\CourierShipment::where('business_id', $business_id)
+            ->where('transaction_id', $sell->id)
+            ->where('provider', 'steadfast')
+            ->latest('id')
+            ->first();
+        $steadfastSetting = \App\CourierSetting::where('business_id', $business_id)
+            ->where('provider', 'steadfast')
+            ->where('is_active', true)
+            ->first();
+        $canSendToCourier = auth()->user()->can('courier.send')
+            && $steadfastSetting
+            && (! $courierShipment || in_array($courierShipment->status, ['failed', 'cancelled', 'returned'], true));
+
         $activities = Activity::forSubject($sell)
            ->with(['causer', 'subject'])
            ->latest()
@@ -808,7 +821,9 @@ class SellController extends Controller
                 'statuses',
                 'status_color_in_activity',
                 'sales_orders',
-                'line_taxes'
+                'line_taxes',
+                'courierShipment',
+                'canSendToCourier'
             ));
     }
 

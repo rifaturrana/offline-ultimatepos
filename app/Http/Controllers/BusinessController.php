@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Business;
+use App\CourierSetting;
 use App\Currency;
 use App\Notifications\TestEmailNotification;
 use App\System;
@@ -348,7 +349,16 @@ class BusinessController extends Controller
 
         $payment_types = $this->moduleUtil->payment_types(null, false, $business_id);
 
-        return view('business.settings', compact('business', 'currencies', 'tax_rates', 'timezone_list', 'months', 'accounting_methods', 'commission_agent_dropdown', 'units_dropdown', 'date_formats', 'shortcuts', 'pos_settings', 'modules', 'theme_colors', 'email_settings', 'sms_settings', 'mail_drivers', 'allow_superadmin_email_settings', 'custom_labels', 'common_settings', 'weighing_scale_setting', 'payment_types'));
+        $courier_setting = null;
+        if (auth()->user()->can('courier.settings')) {
+            $courier_setting = CourierSetting::where('business_id', $business_id)
+                ->where('provider', 'steadfast')
+                ->first();
+        }
+        $courier_credentials = $courier_setting ? ($courier_setting->credentials ?? []) : [];
+        $steadfast_configured = ! empty($courier_credentials['api_key']) && ! empty($courier_credentials['secret_key']);
+
+        return view('business.settings', compact('business', 'currencies', 'tax_rates', 'timezone_list', 'months', 'accounting_methods', 'commission_agent_dropdown', 'units_dropdown', 'date_formats', 'shortcuts', 'pos_settings', 'modules', 'theme_colors', 'email_settings', 'sms_settings', 'mail_drivers', 'allow_superadmin_email_settings', 'custom_labels', 'common_settings', 'weighing_scale_setting', 'payment_types', 'steadfast_configured', 'courier_setting'));
     }
 
     /**
