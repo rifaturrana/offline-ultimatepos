@@ -1,11 +1,27 @@
 <div class="modal-dialog modal-xl no-print" role="document">
   <div class="modal-content">
     <div class="modal-header">
+      @if($canSendToCourier)
+        <a href="#" class="btn btn-success btn-sm btn-modal pull-right no-print" data-href="{{ route('sells.courier.create', [$sell->id], false) }}" data-container=".view_modal">
+          <i class="fas fa-truck"></i> @lang('lang_v1.send_to_steadfast')
+        </a>
+      @endif
     <button type="button" class="close no-print" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
     <h4 class="modal-title" id="modalTitle"> @lang('sale.sell_details') (<b>@if($sell->type == 'sales_order') @lang('restaurant.order_no') @else @lang('sale.invoice_no') @endif :</b> {{ $sell->invoice_no }})
     </h4>
 </div>
 <div class="modal-body">
+    @if($courierShipment)
+      <div class="alert alert-info">
+        <strong>@lang('lang_v1.courier_shipment'):</strong> {{ ucfirst(str_replace('_', ' ', $courierShipment->status)) }}
+        @if($courierShipment->tracking_code)
+          <span class="m-l-10"><strong>@lang('lang_v1.tracking_code'):</strong> {{ $courierShipment->tracking_code }}</span>
+        @endif
+        @if($courierShipment->error_message)
+          <div>{{ $courierShipment->error_message }}</div>
+        @endif
+      </div>
+    @endif
     <div class="row">
       <div class="col-xs-12">
           <p class="pull-right"><b>@lang('messages.date'):</b> {{ @format_date($sell->transaction_date) }}</p>

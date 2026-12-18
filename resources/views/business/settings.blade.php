@@ -37,6 +37,9 @@
                     <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('lang_v1.sms_settings')</a>
                     <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('lang_v1.reward_point_settings')</a>
                     <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('lang_v1.modules')</a>
+                    @if(auth()->user()->can('courier.settings'))
+                        <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('lang_v1.courier')</a>
+                    @endif
                     <a href="#" class="list-group-item text-center tw-font-bold tw-text-sm md:tw-text-base">@lang('lang_v1.custom_labels')</a>
                 </div>
             </div>
@@ -83,6 +86,7 @@
                 <!-- tab 12 start -->
                 @include('business.partials.settings_modules')
                 <!-- tab 12 end -->
+                @include('business.partials.settings_courier')
                 @include('business.partials.settings_custom_labels')
             </div>
         @endcomponent
@@ -214,6 +218,50 @@
                 },
             });
 
+        });
+
+        $('#save_steadfast_settings').click(function() {
+            $.ajax({
+                method: 'post',
+                url: "{{ route('courier.steadfast.settings', [], false) }}",
+                data: {
+                    api_key: $('#steadfast_api_key').val(),
+                    secret_key: $('#steadfast_secret_key').val(),
+                    is_active: $('#steadfast_is_active').is(':checked') ? 1 : 0,
+                },
+                dataType: 'json',
+                success: function(result) {
+                    if (result.success) {
+                        $('#steadfast_api_key, #steadfast_secret_key').val('');
+                        $('#steadfast_configured').removeClass('hide');
+                        $('#test_steadfast_connection').prop('disabled', false);
+                        toastr.success(result.msg);
+                    } else {
+                        toastr.error(result.msg);
+                    }
+                },
+                error: function(xhr) {
+                    toastr.error(xhr.responseJSON && xhr.responseJSON.msg ? xhr.responseJSON.msg : '{{ __('lang_v1.courier_settings_save_failed') }}');
+                },
+            });
+        });
+
+        $('#test_steadfast_connection').click(function() {
+            $.ajax({
+                method: 'post',
+                url: "{{ route('courier.steadfast.test', [], false) }}",
+                dataType: 'json',
+                success: function(result) {
+                    if (result.success) {
+                        toastr.success(result.msg);
+                    } else {
+                        toastr.error(result.msg);
+                    }
+                },
+                error: function(xhr) {
+                    toastr.error(xhr.responseJSON && xhr.responseJSON.msg ? xhr.responseJSON.msg : '{{ __('lang_v1.courier_connection_failed') }}');
+                },
+            });
         });
 
         $('select.custom_labels_products').change(function(){

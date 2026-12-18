@@ -49,6 +49,40 @@ $(document).ready(function() {
         });
     });
 
+    $(document).on('submit', 'form#courier_send_form', function(e) {
+        e.preventDefault();
+        var form = $(this);
+        var submitButton = form.find('button[type="submit"]');
+        submitButton.prop('disabled', true);
+
+        $.ajax({
+            method: 'POST',
+            url: form.attr('action'),
+            data: form.serialize(),
+            dataType: 'json',
+            success: function(result) {
+                if (result.success) {
+                    toastr.success(result.msg);
+                    $('.view_modal').modal('hide');
+                    window.location.reload();
+                } else {
+                    toastr.error(result.msg);
+                    submitButton.prop('disabled', false);
+                }
+            },
+            error: function(xhr) {
+                var response = xhr.responseJSON || {};
+                var message = response.msg || response.message;
+                if (!message && response.errors) {
+                    var firstError = Object.values(response.errors)[0];
+                    message = firstError && firstError[0];
+                }
+                toastr.error(message || form.data('error-message') || 'Unable to send this sale to Steadfast.');
+                submitButton.prop('disabled', false);
+            },
+        });
+    });
+
     $(document).on('submit', 'form#brand_add_form', function(e) {
         e.preventDefault();
         var form = $(this);

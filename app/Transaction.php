@@ -61,6 +61,11 @@ class Transaction extends Model
         return $this->hasMany(\App\TransactionPayment::class, 'transaction_id');
     }
 
+    public function courier_shipments()
+    {
+        return $this->hasMany(CourierShipment::class, 'transaction_id');
+    }
+
     public function location()
     {
         return $this->belongsTo(\App\BusinessLocation::class, 'location_id');
