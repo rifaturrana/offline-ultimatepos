@@ -1223,10 +1223,19 @@
           }
       }
 
+        function toggleColumnizeTaxes() {
+          var enabled = $('#design_select').val() === 'columnize-taxes';
+          $('#columnize-taxes').toggleClass('hide', !enabled);
+          var headings = $('#columnize-taxes').find('input[name="table_tax_headings[]"]');
+          headings.prop('disabled', !enabled);
+          headings.first().prop('required', enabled);
+        }
+
       // Initial check on page load
       toggleZatcaPhase();
       checkPhaseSelection();
       toggleEnglishArabicMessage();
+        toggleColumnizeTaxes();
 
       $('#zatca_qr').on('ifChanged', function(event){
         //Check if checkbox is checked or not
@@ -1239,6 +1248,7 @@
 
       $('#design_select').on('change', function () {
         toggleEnglishArabicMessage();
+        toggleColumnizeTaxes();
       });
   });
 </script>

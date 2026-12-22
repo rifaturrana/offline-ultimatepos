@@ -76,10 +76,10 @@ IndexedDB stores:
 
 ## Product Row Parity
 
-- Online POS row HTML is cached when a variation is added.
+- Online POS row HTML is cached when a variation is added. Specialized product search results also warm their server-rendered rows in the background without adding them to the cart.
 - Offline adds reuse the full cached server row when available, preserving POS controls and product-specific fields.
 - A basic row is generated from snapshot data for simple products when no server row has been cached.
-- Combo, serial, modifier, and lot/expiry rows require their full server-rendered row to be cached online first; otherwise they are blocked with an explanation instead of creating incomplete sale payloads.
+- Combo, serial, modifier, and lot/expiry rows require their full server-rendered row to be cached online first; searching for them online is sufficient. Unseen specialized products are blocked offline with an explanation instead of creating incomplete sale payloads.
 
 ## Testing
 

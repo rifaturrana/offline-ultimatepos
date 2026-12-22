@@ -76,6 +76,10 @@ include_once 'install_r.php';
 
 Route::middleware(['setData'])->group(function () {
     Route::get('/', function () {
+        if (auth()->check()) {
+            return redirect()->route('home');
+        }
+
         return view('welcome');
     });
 
@@ -236,6 +240,8 @@ Route::middleware(['setData', 'auth', 'SetSessionData', 'language', 'timezone', 
     Route::get('/offline-sync/status', [\App\Http\Controllers\OfflineSyncController::class, 'status']);
     Route::get('/offline-sync/snapshot', [\App\Http\Controllers\OfflineSyncController::class, 'snapshot']);
     Route::get('/offline-sync/metrics', [\App\Http\Controllers\OfflineSyncMetricsController::class, 'index']);
+    Route::post('/offline-sync/contact', [\App\Http\Controllers\OfflineSyncController::class, 'syncContact']);
+    Route::post('/offline-sync/product', [\App\Http\Controllers\OfflineSyncController::class, 'syncProduct']);
     Route::post('/offline-sync/sell', [\App\Http\Controllers\OfflineSyncController::class, 'syncSell']);
     Route::get('/sells/pos/get-product-suggestion', [SellPosController::class, 'getProductSuggestion']);
     Route::get('/sells/pos/get-featured-products/{location_id}', [SellPosController::class, 'getFeaturedProducts']);

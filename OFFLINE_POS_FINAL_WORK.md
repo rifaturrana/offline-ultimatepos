@@ -15,6 +15,7 @@
 - Periodic Sync is registered by the Service Worker, with a 15-minute client fallback for unsupported browsers.
 - Offline metrics are available through `/offline-sync/metrics` with queue depth, success rate, latency, and daily history.
 - Specialized-product search results warn when an uncached server row is required for offline sale fidelity.
+- Online searches for specialized products now cache their full server-rendered POS rows in the background, without adding them to the cart. Rows are scoped to the current customer, price group, and POS mode.
 
 ## Validation
 
@@ -39,7 +40,7 @@ The full `php artisan view:cache` command is blocked in this checkout because `c
 
 ## Remaining Limitations
 
-- Products with modifiers, lot selection, serial tracking, or other specialized fields need their full server-rendered row cached while online before they can be used offline with full fidelity.
-- Uncached combo, serial-tracked, modifier-enabled, and lot/expiry-tracked items are blocked from the basic fallback row with a product-specific message, avoiding an incomplete sale. Add the item online once to cache its full POS row before selling it offline.
+- Products with modifiers, lot selection, serial tracking, or other specialized fields need their full server-rendered row cached while online before they can be used offline with full fidelity. Searching for the product online now triggers this cache in the background.
+- Specialized products that have not appeared in an online search are blocked from the basic fallback row with a product-specific message, avoiding an incomplete sale.
 - A basic fallback row does not reproduce every specialized product editor.
 - Manual browser/E2E testing is still required; syntax and unit tests cannot validate physical payment devices, receipt printers, or browser Service Worker lifecycle behavior.

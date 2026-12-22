@@ -9,6 +9,7 @@ use App\SellingPriceGroup;
 use App\InvoiceLayout;
 use App\InvoiceScheme;
 use App\BusinessLocation;
+use App\Utils\CashRegisterUtil;
 
 class OfflineSyncController extends Controller
 {
@@ -123,15 +124,229 @@ class OfflineSyncController extends Controller
             'payment_types' => app(\App\Utils\ProductUtil::class)->payment_types(null, true, $businessId),
             'selling_price_groups' => SellingPriceGroup::forDropdown($businessId),
             'invoice_layouts' => InvoiceLayout::forDropdown($businessId),
+            'invoice_layout_details' => InvoiceLayout::where('business_id', $businessId)->get(),
             'invoice_schemes' => InvoiceScheme::forDropdown($businessId),
         ]);
+    }
+
+    public function syncContact(Request $request)
+    {
+        $uuid = $request->input('client_uuid');
+        $action = $request->input('action');
+        $contactId = $request->input('contact_id');
+        $contactData = $request->input('contact');
+
+        $validationErrors = [];
+        if (empty($uuid)) {
+            $validationErrors['client_uuid'][] = 'Customer sync identifier is missing.';
+        }
+        if (!in_array($action, ['create', 'update'], true)) {
+            $validationErrors['action'][] = 'Customer action must be create or update.';
+        }
+        if (!is_array($contactData)) {
+            $validationErrors['contact'][] = 'Customer data is missing or invalid.';
+        }
+        if ($validationErrors) {
+            return response()->json([
+                'success' => false,
+                'code' => 'invalid_contact_payload',
+                'message' => 'Customer data is incomplete or invalid.',
+                'errors' => $validationErrors,
+            ], 422);
+        }
+
+        $existing = DB::table('offline_sync_records')->where('client_uuid', $uuid)->first();
+        if ($existing && $existing->status === 'synced') {
+            return response()->json([
+                'success' => true,
+                'contact_id' => $existing->transaction_id,
+                'duplicate' => true,
+            ]);
+        }
+
+        $businessId = $request->session()->get('user.business_id');
+        $record = [
+            'business_id' => $businessId,
+            'location_id' => null,
+            'status' => 'syncing',
+            'payload' => json_encode(['action' => $action, 'contact_id' => $contactId, 'contact' => $contactData]),
+            'updated_at' => now(),
+        ];
+        if ($existing) {
+            DB::table('offline_sync_records')->where('client_uuid', $uuid)->update($record);
+        } else {
+            DB::table('offline_sync_records')->insert($record + [
+                'client_uuid' => $uuid,
+                'created_at' => now(),
+            ]);
+        }
+
+        try {
+            $path = $action === 'create' ? '/contacts' : '/contacts/'.$contactId;
+            $syncRequest = Request::create($path, 'POST', $contactData);
+            $syncRequest->setLaravelSession($request->session());
+            $syncRequest->setUserResolver($request->getUserResolver());
+            $syncRequest->headers->set('X-Requested-With', 'XMLHttpRequest');
+
+            $controller = app(ContactController::class);
+            $output = $action === 'create'
+                ? $controller->store($syncRequest)
+                : $controller->update($syncRequest, $contactId);
+            $contact = $output['data'] ?? null;
+            $resolvedContactId = is_array($contact) ? ($contact['id'] ?? null) : ($contact->id ?? null);
+
+            if (($output['success'] ?? false) && $resolvedContactId) {
+                // Mark the contact as originated from offline
+                DB::table('contacts')->where('id', $resolvedContactId)->update([
+                    'is_offline' => true,
+                ]);
+
+                DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
+                    'status' => 'synced',
+                    'transaction_id' => $resolvedContactId,
+                    'response' => json_encode($output),
+                    'updated_at' => now(),
+                ]);
+
+                return response()->json([
+                    'success' => true,
+                    'contact_id' => $resolvedContactId,
+                    'data' => $contact,
+                    'duplicate' => false,
+                ]);
+            }
+
+            $message = $output['msg'] ?? 'Contact could not be saved';
+            DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
+                'status' => 'failed',
+                'response' => json_encode($output),
+                'updated_at' => now(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'code' => 'contact_validation_failed',
+                'message' => $message,
+                'errors' => is_array($output['errors'] ?? null) ? $output['errors'] : [],
+            ], 422);
+        } catch (\Throwable $e) {
+            report($e);
+            DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
+                'status' => 'failed',
+                'response' => json_encode(['message' => $e->getMessage()]),
+                'updated_at' => now(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => config('app.debug') ? $e->getMessage() : 'Customer sync failed because of a server error. Retry, or contact an administrator if it continues.',
+            ], 500);
+        }
+    }
+
+    public function syncProduct(Request $request)
+    {
+        $uuid = $request->input('client_uuid');
+        $productData = $request->input('product');
+        if (empty($uuid) || !is_array($productData)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Product sync identifier or product data is missing.',
+                'errors' => [empty($uuid) ? 'client_uuid' : 'product' => ['A valid offline product and sync identifier are required.']],
+            ], 422);
+        }
+
+        $existing = DB::table('offline_sync_records')->where('client_uuid', $uuid)->first();
+        if ($existing && $existing->status === 'synced') {
+            $savedResponse = json_decode($existing->response, true);
+            if (is_array($savedResponse)) {
+                $savedResponse['duplicate'] = true;
+                return response()->json($savedResponse);
+            }
+        }
+
+        $businessId = $request->session()->get('user.business_id');
+        $record = [
+            'business_id' => $businessId,
+            'location_id' => null,
+            'status' => 'syncing',
+            'payload' => json_encode(['product' => $productData]),
+            'updated_at' => now(),
+        ];
+
+        DB::beginTransaction();
+        try {
+            if ($existing) {
+                DB::table('offline_sync_records')->where('client_uuid', $uuid)->update($record);
+            } else {
+                DB::table('offline_sync_records')->insert($record + [
+                    'client_uuid' => $uuid,
+                    'created_at' => now(),
+                ]);
+            }
+
+            $syncRequest = Request::create('/products/save_quick_product', 'POST', $productData);
+            $syncRequest->setLaravelSession($request->session());
+            $syncRequest->setUserResolver($request->getUserResolver());
+            $output = app(ProductController::class)->saveQuickProduct($syncRequest);
+            $product = $output['product'] ?? null;
+            $productId = is_array($product) ? ($product['id'] ?? null) : ($product->id ?? null);
+
+            if (($output['success'] ?? false) && $productId) {
+                // Mark the product as originated from offline
+                DB::table('products')->where('id', $productId)->update([
+                    'is_offline' => true,
+                ]);
+                // Also mark variations as offline if they exist
+                DB::table('variations')->where('product_id', $productId)->update([
+                    'is_offline' => true,
+                ]);
+
+                DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
+                    'status' => 'synced',
+                    'transaction_id' => $productId,
+                    'response' => json_encode($output),
+                    'updated_at' => now(),
+                ]);
+                DB::commit();
+
+                return response()->json($output);
+            }
+
+            $message = $output['msg'] ?? 'Product could not be saved.';
+            DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
+                'status' => 'failed',
+                'response' => json_encode($output),
+                'updated_at' => now(),
+            ]);
+            DB::commit();
+
+            return response()->json([
+                'success' => false,
+                'message' => $message,
+                'errors' => is_array($output['errors'] ?? null) ? $output['errors'] : [],
+            ], 422);
+        } catch (\Throwable $e) {
+            report($e);
+            DB::rollBack();
+
+            return response()->json([
+                'success' => false,
+                'message' => config('app.debug') ? $e->getMessage() : 'Product sync failed because of a server error. Retry when the server is available.',
+            ], 500);
+        }
     }
 
     public function syncSell(Request $request)
     {
         $uuid = $request->header('X-Client-UUID') ?: $request->input('client_uuid');
         if (empty($uuid)) {
-            return response()->json(['success' => false, 'message' => 'Client UUID is required'], 422);
+            return response()->json([
+                'success' => false,
+                'code' => 'missing_client_uuid',
+                'message' => 'Sale sync identifier is missing.',
+                'errors' => ['client_uuid' => ['Sale sync identifier is missing.']],
+            ], 422);
         }
 
         $existing = DB::table('offline_sync_records')->where('client_uuid', $uuid)->first();
@@ -181,7 +396,12 @@ class OfflineSyncController extends Controller
             $payload['products'] = array_values($products);
         }
         if (!is_array($payload) || empty($payload['products'])) {
-            return response()->json(['success' => false, 'message' => 'Invalid offline transaction payload'], 422);
+            return response()->json([
+                'success' => false,
+                'code' => 'missing_sale_products',
+                'message' => 'Sale is missing product data. Add at least one product and try syncing again.',
+                'errors' => ['transaction.products' => ['At least one product is required.']],
+            ], 422);
         }
 
         $payload['status'] = !empty($payload['status']) ? $payload['status'] : 'final';
@@ -210,6 +430,22 @@ class OfflineSyncController extends Controller
             ]);
         }
 
+        if (empty($payload['is_direct_sale']) && app(CashRegisterUtil::class)->countOpenedRegister() === 0) {
+            $message = 'Open a cash register before syncing offline POS sales.';
+            DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
+                'status' => 'failed',
+                'response' => json_encode(['code' => 'cash_register_closed', 'message' => $message]),
+                'updated_at' => now(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'retryable' => true,
+                'code' => 'cash_register_closed',
+                'message' => $message,
+            ], 503);
+        }
+
         $syncRequest = Request::create('/pos', 'POST', $payload);
         $syncRequest->setLaravelSession($request->session());
         $syncRequest->setUserResolver($request->getUserResolver());
@@ -217,8 +453,44 @@ class OfflineSyncController extends Controller
         try {
             $output = app(SellPosController::class)->store($syncRequest);
 
-            if (is_array($output) && ($output['success'] ?? 0) == 1) {
+            if (!is_array($output)) {
+                $message = 'The POS sale handler returned an unexpected response. Retry after checking the cash register and subscription status.';
+                DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
+                    'status' => 'failed',
+                    'response' => json_encode(['code' => 'unexpected_sale_response', 'message' => $message]),
+                    'updated_at' => now(),
+                ]);
+
+                return response()->json([
+                    'success' => false,
+                    'retryable' => true,
+                    'code' => 'unexpected_sale_response',
+                    'message' => $message,
+                ], 502);
+            }
+
+            if (($output['success'] ?? 0) == 1) {
                 $transactionId = $output['transaction_id'] ?? null;
+                $receipt = null;
+                try {
+                    $receipt = app(SellPosController::class)->receiptContent(
+                        $request->session()->get('user.business_id'),
+                        $payload['location_id'] ?? null,
+                        $transactionId,
+                        'browser',
+                        false,
+                        false,
+                        $payload['invoice_layout_id'] ?? null
+                    );
+                } catch (\Throwable $e) {
+                    report($e);
+                }
+
+                // Mark the transaction as originated from offline
+                DB::table('transactions')->where('id', $transactionId)->update([
+                    'is_offline' => true,
+                ]);
+
                 DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
                     'status' => 'synced',
                     'transaction_id' => $transactionId,
@@ -229,19 +501,26 @@ class OfflineSyncController extends Controller
                 return response()->json([
                     'success' => true,
                     'transaction_id' => $transactionId,
-                    'receipt' => $output['receipt'] ?? null,
+                    'receipt' => $receipt,
                 ]);
             }
 
             $message = is_array($output) ? ($output['msg'] ?? 'Sale validation failed') : 'Sale validation failed';
             $conflict = ($output['conflict'] ?? false) === true;
+            $conflictText = strtolower($message);
             if (!$conflict) {
-                $conflictText = strtolower($message);
-                $conflict = str_contains($conflictText, 'stock') || str_contains($conflictText, 'quantity') || str_contains($conflictText, 'credit limit') || str_contains($conflictText, 'invoice scheme');
+                $conflict = str_contains($conflictText, 'stock')
+                    || str_contains($conflictText, 'quantity')
+                    || str_contains($conflictText, 'credit limit')
+                    || str_contains($conflictText, 'invoice scheme')
+                    || str_contains($conflictText, 'mismatch')
+                    || str_contains($conflictText, 'not available');
             }
+            $statusCode = $conflict ? 409 : (str_contains($conflictText, 'something went wrong') ? 500 : 422);
+            $errorCode = $conflict ? 'sale_conflict' : ($statusCode === 500 ? 'sale_processing_failed' : 'sale_validation_failed');
             DB::table('offline_sync_records')->where('client_uuid', $uuid)->update([
                 'status' => $conflict ? 'conflict' : 'failed',
-                'response' => json_encode(is_array($output) ? $output : ['message' => $message]),
+                'response' => json_encode(array_merge($output, ['code' => $errorCode])),
                 'updated_at' => now(),
             ]);
 
@@ -249,8 +528,11 @@ class OfflineSyncController extends Controller
                 'success' => false,
                 'conflict' => $conflict,
                 'conflict_type' => $conflict ? 'validation_conflict' : null,
+                'retryable' => $statusCode >= 500,
+                'code' => $errorCode,
                 'message' => $message,
-            ], $conflict ? 409 : 422);
+                'errors' => is_array($output['errors'] ?? null) ? $output['errors'] : [],
+            ], $statusCode);
         } catch (\Throwable $e) {
             report($e);
             $message = 'Server could not create the sale';

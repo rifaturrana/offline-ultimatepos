@@ -28,6 +28,7 @@ return [
     'added_success' => 'Contact added successfully',
     'updated_success' => 'Contact updated successfully',
     'deleted_success' => 'Contact deleted successfully',
+    'contact_id_already_exists' => 'Contact ID already exists. Enter a different ID.',
     'add_new_customer' => 'Add new customer',
     'view_contact' => 'View Contact',
     'contact_info' => ':contact info',

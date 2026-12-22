@@ -275,6 +275,51 @@ class OfflineSyncTest extends TestCase
         $this->assertIsArray($response->json('payment_types'));
     }
 
+    public function test_sync_contact_creates_customer_idempotently()
+    {
+        $this->withoutMiddleware([
+            \App\Http\Middleware\Timezone::class,
+            \Illuminate\Auth\Middleware\Authenticate::class,
+        ]);
+
+        $businessId = 1;
+        $uuid = (string) \Illuminate\Support\Str::uuid();
+        $contactController = \Mockery::mock(\App\Http\Controllers\ContactController::class);
+        $contactController->shouldReceive('store')->once()->andReturn([
+            'success' => true,
+            'data' => (object) ['id' => 37],
+        ]);
+        $this->app->instance(\App\Http\Controllers\ContactController::class, $contactController);
+        $user = new \App\User(['id' => 1]);
+
+        $first = $this->actingAs($user)
+            ->withSession(['user' => ['business_id' => $businessId]])
+            ->postJson('/offline-sync/contact', [
+                'client_uuid' => $uuid,
+                'action' => 'create',
+                'contact' => ['type' => 'customer'],
+            ]);
+
+        $first->assertOk()->assertJsonStructure(['success', 'contact_id', 'data']);
+        $contactId = $first->json('contact_id');
+
+        $second = $this->actingAs($user)
+            ->withSession(['user' => ['business_id' => $businessId]])
+            ->postJson('/offline-sync/contact', [
+                'client_uuid' => $uuid,
+                'action' => 'create',
+                'contact' => ['type' => 'customer'],
+            ]);
+
+        $second->assertOk()->assertJson([
+            'success' => true,
+            'contact_id' => $contactId,
+            'duplicate' => true,
+        ]);
+
+        $this->assertSame(1, DB::table('offline_sync_records')->where('client_uuid', $uuid)->count());
+    }
+
     public function test_heartbeat_returns_online_true()
     {
         $businessId = 1;

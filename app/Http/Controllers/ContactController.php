@@ -648,7 +648,9 @@ class ContactController extends Controller
             \Log::emergency('File:'.$e->getFile().'Line:'.$e->getLine().'Message:'.$e->getMessage());
 
             $output = ['success' => false,
-                'msg' => __('messages.something_went_wrong'),
+                'msg' => $e->getMessage() === __('contact.contact_id_already_exists')
+                    ? $e->getMessage()
+                    : __('messages.something_went_wrong'),
             ];
         }
 
@@ -834,7 +836,9 @@ class ContactController extends Controller
                 \Log::emergency('File:'.$e->getFile().'Line:'.$e->getLine().'Message:'.$e->getMessage());
 
                 $output = ['success' => false,
-                    'msg' => __('messages.something_went_wrong'),
+                    'msg' => $e->getMessage() === __('contact.contact_id_already_exists')
+                        ? $e->getMessage()
+                        : __('messages.something_went_wrong'),
                 ];
             }
 

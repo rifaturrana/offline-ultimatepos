@@ -5,8 +5,8 @@
  * Edit webpack.mix.js configuration instead
  */
 
-const CACHE_NAME = 'ultimatepos-v7';
-const OFFLINE_CACHE_NAME = 'ultimatepos-offline-v7';
+const CACHE_NAME = 'ultimatepos-v8';
+const OFFLINE_CACHE_NAME = 'ultimatepos-offline-v8';
 
 // Precached static assets (will be injected by Workbox)
 self.__WB_MANIFEST = self.__WB_MANIFEST || [];
@@ -264,14 +264,18 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Navigation requests use Network First and retain the last POS page shell.
+  // Navigation requests use Network First and retain POS and customer-management shells.
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request).then(async response => {
-        if (response.ok && /\/pos($|\/)/.test(new URL(request.url).pathname)) {
+        const url = new URL(request.url);
+        const isPOSPage = /\/pos($|\/)/.test(url.pathname);
+        const isCustomerPage = url.pathname === '/contacts' && url.searchParams.get('type') === 'customer';
+        if (response.ok && (isPOSPage || isCustomerPage)) {
           const cache = await caches.open(OFFLINE_CACHE_NAME);
           await cache.put(request, response.clone());
-          await cache.put('/pos-offline-shell', response.clone());
+          if (isPOSPage) await cache.put('/pos-offline-shell', response.clone());
+          if (isCustomerPage) await cache.put('/contacts-customer-offline-shell', response.clone());
         }
         return response;
       }).catch(async () => {
@@ -279,6 +283,7 @@ self.addEventListener('fetch', event => {
         const url = new URL(request.url);
         return (await cache.match(request))
           || (/\/pos($|\/)/.test(url.pathname) && await cache.match('/pos-offline-shell'))
+          || (url.pathname === '/contacts' && url.searchParams.get('type') === 'customer' && await cache.match('/contacts-customer-offline-shell'))
           || new Response('Offline POS is not available until it has been opened online once.', {
               status: 503,
               headers: { 'Content-Type': 'text/plain' }

@@ -21,6 +21,9 @@
 					[], null, ['class' => 'form-control mousetrap', 'id' => 'customer_id', 'placeholder' => 'Enter Customer name / phone', 'required']); !!}
 				<span class="input-group-btn">
 					<button type="button" class="btn btn-default bg-white btn-flat add_new_customer" data-name=""  @if(!auth()->user()->can('customer.create')) disabled @endif><i class="fa fa-plus-circle text-primary fa-lg"></i></button>
+					@can('customer.update')
+					<button type="button" class="btn btn-default bg-white btn-flat" id="pos-edit-customer" title="Edit customer" aria-label="Edit customer" disabled><i class="fa fa-pencil text-primary"></i></button>
+					@endcan
 					@can('sell.payments')
 					<button type="button" id="pos-receive-customer-payment" class="btn btn-default bg-white btn-flat" title="@lang('lang_v1.receive_payment')"><i class="fas fa-hand-holding-usd text-primary fa-lg"></i></button>
 					@endcan

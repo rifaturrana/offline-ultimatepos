@@ -137,7 +137,7 @@ class ContactUtil extends Util
 
             return $output;
         } else {
-            throw new \Exception('Error Processing Request', 1);
+            throw new \Exception(__('contact.contact_id_already_exists'), 1);
         }
     }
 
@@ -205,7 +205,7 @@ class ContactUtil extends Util
                 'data' => $contact,
             ];
         } else {
-            throw new \Exception('Error Processing Request', 1);
+            throw new \Exception(__('contact.contact_id_already_exists'), 1);
         }
 
         return $output;
