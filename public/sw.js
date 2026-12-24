@@ -5,8 +5,8 @@
  * Edit webpack.mix.js configuration instead
  */
 
-const CACHE_NAME = 'ultimatepos-v8';
-const OFFLINE_CACHE_NAME = 'ultimatepos-offline-v8';
+const CACHE_NAME = 'ultimatepos-v13';
+const OFFLINE_CACHE_NAME = 'ultimatepos-offline-v13';
 
 // Precached static assets (will be injected by Workbox)
 self.__WB_MANIFEST = self.__WB_MANIFEST || [];

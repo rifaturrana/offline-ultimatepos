@@ -415,7 +415,7 @@ const PRODUCT_STORE = 'offline_products';
         const cursor = request.result;
         if (!cursor) return;
         const transaction = cursor.value;
-        if (transaction.status === 'failed') {
+        if (transaction.status === 'failed' || transaction.status === 'syncing') {
           transaction.status = 'pending';
           transaction.retryable = true;
           transaction.last_sync_error = null;
@@ -430,214 +430,819 @@ const PRODUCT_STORE = 'offline_products';
     });
   }
 
+  async function resetProductForRetry(id) {
+    const mutation = await getRecord(PRODUCT_STORE, id);
+    if (!mutation) return false;
+    mutation.status = 'pending';
+    mutation.retryable = true;
+    mutation.last_sync_error = null;
+    mutation.updated_at = new Date().toISOString();
+    await putRecord(PRODUCT_STORE, mutation);
+    return true;
+  }
+
+  async function resetFailedContactsForRetry() {
+    const mutations = await getAllRecords('offline_contacts');
+    let resetCount = 0;
+    for (const mutation of mutations) {
+      if (mutation.status === 'failed' || mutation.status === 'syncing') {
+        mutation.status = 'pending';
+        mutation.retryable = true;
+        mutation.last_sync_error = null;
+        mutation.updated_at = new Date().toISOString();
+        await putRecord('offline_contacts', mutation);
+        resetCount++;
+      }
+    }
+    return resetCount;
+  }
+
+  async function resetFailedProductsForRetry() {
+    const mutations = await getAllRecords(PRODUCT_STORE);
+    let resetCount = 0;
+    for (const mutation of mutations) {
+      if (mutation.status === 'failed' || mutation.status === 'syncing') {
+        mutation.status = 'pending';
+        mutation.retryable = true;
+        mutation.last_sync_error = null;
+        mutation.updated_at = new Date().toISOString();
+        await putRecord(PRODUCT_STORE, mutation);
+        resetCount++;
+      }
+    }
+    return resetCount;
+  }
+
+  function getContactDisplayName(contact, fallback) {
+    if (!contact) return fallback || 'Unknown customer';
+    return [contact.prefix, contact.first_name, contact.middle_name, contact.last_name]
+      .filter(Boolean).join(' ').trim()
+      || contact.name
+      || contact.supplier_business_name
+      || fallback
+      || 'Unknown customer';
+  }
+
+  async function getUnsyncedSaleDependencies(transaction, preloaded) {
+    const payload = transaction?.payload || {};
+    const contactMutations = preloaded?.contactMutations || await getAllRecords('offline_contacts');
+    const productMutations = preloaded?.productMutations || await getAllRecords(PRODUCT_STORE);
+    const cachedCustomers = preloaded?.customers || await getAllRecords('customers');
+    const cachedProducts = preloaded?.cachedProducts || await getAllRecords('products');
+
+    let missingCustomer = null;
+    const contactId = String(payload.contact_id || '');
+    if (contactId.startsWith('local-')) {
+      const mutation = contactMutations.find(function (m) {
+        return String(m.local_contact_id) === contactId && m.action === 'create';
+      });
+      if (!mutation || mutation.status !== 'synced' || !mutation.server_contact_id) {
+        const cached = cachedCustomers.find(function (c) { return String(c.id) === contactId; });
+        const name = getContactDisplayName(mutation?.contact || cached, 'Offline Customer');
+        missingCustomer = {
+          name: name,
+          status: mutation?.status || 'pending',
+          error: mutation?.last_sync_error || null
+        };
+      }
+    }
+
+    const lines = getProductLines(payload);
+    const missingProducts = [];
+    const seen = new Set();
+    lines.forEach(function (line) {
+      const varId = String(line?.variation_id || '');
+      const prodId = String(line?.product_id || '');
+      if (!varId.startsWith('local-') && !prodId.startsWith('local-')) return;
+      const key = varId || prodId;
+      if (seen.has(key)) return;
+      seen.add(key);
+
+      const mutation = productMutations.find(function (m) {
+        return (varId && String(m.local_variation_id) === varId)
+          || (prodId && String(m.local_product_id) === prodId);
+      });
+      if (!mutation || mutation.status !== 'synced' || !mutation.server_variation_id) {
+        const cached = cachedProducts.find(function (p) {
+          return (varId && String(p.variation_id || p.id) === varId)
+            || (prodId && String(p.product_id || '') === prodId);
+        });
+        missingProducts.push({
+          name: mutation?.product?.name || cached?.name || line.product_name || line.name || 'Offline Product',
+          status: mutation?.status || 'pending',
+          error: mutation?.last_sync_error || null
+        });
+      }
+    });
+
+    const parts = [];
+    if (missingCustomer) parts.push('customer "' + missingCustomer.name + '"');
+    if (missingProducts.length) {
+      const productList = missingProducts.map(function (p) { return '"' + p.name + '"'; }).join(', ');
+      parts.push((missingProducts.length > 1 ? 'products ' : 'product ') + productList);
+    }
+
+    return {
+      customer: missingCustomer,
+      products: missingProducts,
+      hasMissing: Boolean(missingCustomer || missingProducts.length),
+      message: parts.length
+        ? 'Please sync ' + parts.join(' and ') + ' first before retrying this sale.'
+        : null
+    };
+  }
+
+  let activeSyncTab = 'customers';
+
+  function injectSyncModalStyles() {
+    if (document.getElementById('offline-sync-modal-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'offline-sync-modal-styles';
+    style.textContent = ''
+      + '#offline-sync-modal{display:none;position:fixed;z-index:10000;inset:0;background:rgba(15,23,42,.52);backdrop-filter:blur(3px);align-items:center;justify-content:center;padding:16px;font-family:inherit;}'
+      + '#offline-sync-modal .osm-dialog{width:min(820px,100%);max-height:88vh;display:flex;flex-direction:column;background:#fff;border-radius:14px;box-shadow:0 24px 60px rgba(15,23,42,.28);overflow:hidden;border:1px solid #e2e8f0;}'
+      + '#offline-sync-modal .osm-header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 20px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);color:#fff;}'
+      + '#offline-sync-modal .osm-header-left{display:flex;align-items:center;gap:12px;}'
+      + '#offline-sync-modal .osm-header-icon{width:38px;height:38px;border-radius:10px;background:rgba(255,255,255,.16);display:flex;align-items:center;justify-content:center;font-size:17px;}'
+      + '#offline-sync-modal .osm-title{font-size:16px;font-weight:700;line-height:1.2;margin:0;}'
+      + '#offline-sync-modal .osm-subtitle{font-size:12px;color:rgba(255,255,255,.78);margin:2px 0 0;}'
+      + '#offline-sync-modal .osm-close{width:32px;height:32px;border-radius:999px;border:0;background:rgba(255,255,255,.14);color:#fff;font-size:20px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:background .15s;}'
+      + '#offline-sync-modal .osm-close:hover{background:rgba(255,255,255,.26);}'
+      + '#offline-sync-modal .osm-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:14px 20px;background:#f8fafc;border-bottom:1px solid #e2e8f0;}'
+      + '#offline-sync-modal .osm-stat{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;background:#fff;border:1px solid #e2e8f0;}'
+      + '#offline-sync-modal .osm-stat-dot{width:10px;height:10px;border-radius:999px;flex-shrink:0;}'
+      + '#offline-sync-modal .osm-stat-val{font-size:18px;font-weight:700;color:#0f172a;line-height:1.1;}'
+      + '#offline-sync-modal .osm-stat-lbl{font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:.04em;font-weight:600;}'
+      + '#offline-sync-modal .osm-tabs{display:flex;gap:8px;padding:12px 20px 0;background:#fff;border-bottom:1px solid #e2e8f0;}'
+      + '#offline-sync-modal .osm-tab{display:inline-flex;align-items:center;gap:7px;padding:10px 16px;border:0;border-bottom:2px solid transparent;background:transparent;color:#64748b;font-size:13px;font-weight:600;cursor:pointer;transition:color .15s,border-color .15s,background .15s;border-radius:8px 8px 0 0;}'
+      + '#offline-sync-modal .osm-tab:hover{color:#1e3a8a;background:#f1f5f9;}'
+      + '#offline-sync-modal .osm-tab.is-active{color:#1d4ed8;border-bottom-color:#2563eb;background:#eff6ff;}'
+      + '#offline-sync-modal .osm-tab-count{font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;background:#e2e8f0;color:#334155;}'
+      + '#offline-sync-modal .osm-tab.is-active .osm-tab-count{background:#dbeafe;color:#1d4ed8;}'
+      + '#offline-sync-modal .osm-tab-alert{width:8px;height:8px;border-radius:999px;background:#ef4444;display:none;}'
+      + '#offline-sync-modal .osm-tab-alert.is-visible{display:inline-block;}'
+      + '#offline-sync-modal .osm-body{padding:14px 20px;overflow:auto;flex:1;min-height:220px;background:#f1f5f9;}'
+      + '#offline-sync-modal .osm-card{background:#fff;border:1px solid #e2e8f0;border-left:4px solid #cbd5e1;border-radius:10px;padding:14px 16px;margin-bottom:10px;box-shadow:0 1px 2px rgba(15,23,42,.04);}'
+      + '#offline-sync-modal .osm-card.status-synced{border-left-color:#16a34a;}'
+      + '#offline-sync-modal .osm-card.status-syncing{border-left-color:#2563eb;}'
+      + '#offline-sync-modal .osm-card.status-failed{border-left-color:#d97706;}'
+      + '#offline-sync-modal .osm-card.status-conflict{border-left-color:#dc2626;}'
+      + '#offline-sync-modal .osm-card.status-pending{border-left-color:#64748b;}'
+      + '#offline-sync-modal .osm-card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;}'
+      + '#offline-sync-modal .osm-card-title{font-size:14px;font-weight:700;color:#0f172a;word-break:break-word;}'
+      + '#offline-sync-modal .osm-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;}'
+      + '#offline-sync-modal .osm-chip{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#475569;background:#f1f5f9;border:1px solid #e2e8f0;padding:2px 8px;border-radius:999px;}'
+      + '#offline-sync-modal .osm-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;padding:3px 10px;border-radius:999px;white-space:nowrap;}'
+      + '#offline-sync-modal .osm-callout{margin-top:10px;padding:9px 12px;border-radius:8px;font-size:12px;display:flex;align-items:flex-start;gap:8px;white-space:pre-wrap;word-break:break-word;}'
+      + '#offline-sync-modal .osm-callout-error{background:#fef2f2;border:1px solid #fecaca;color:#991b1b;}'
+      + '#offline-sync-modal .osm-callout-warn{background:#fffbeb;border:1px solid #fde68a;color:#92400e;}'
+      + '#offline-sync-modal .osm-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px;}'
+      + '#offline-sync-modal .osm-btn{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;padding:5px 11px;border-radius:7px;border:1px solid transparent;cursor:pointer;transition:opacity .15s,background .15s;}'
+      + '#offline-sync-modal .osm-btn:disabled{opacity:.55;cursor:not-allowed;}'
+      + '#offline-sync-modal .osm-btn-primary{background:#2563eb;color:#fff;}'
+      + '#offline-sync-modal .osm-btn-primary:hover:not(:disabled){background:#1d4ed8;}'
+      + '#offline-sync-modal .osm-btn-success{background:#16a34a;color:#fff;}'
+      + '#offline-sync-modal .osm-btn-success:hover:not(:disabled){background:#15803d;}'
+      + '#offline-sync-modal .osm-btn-warning{background:#f59e0b;color:#fff;}'
+      + '#offline-sync-modal .osm-btn-warning:hover:not(:disabled){background:#d97706;}'
+      + '#offline-sync-modal .osm-btn-danger{background:#fff;color:#dc2626;border-color:#fecaca;}'
+      + '#offline-sync-modal .osm-btn-danger:hover:not(:disabled){background:#fef2f2;}'
+      + '#offline-sync-modal .osm-btn-ghost{background:#fff;color:#334155;border-color:#cbd5e1;}'
+      + '#offline-sync-modal .osm-btn-ghost:hover:not(:disabled){background:#f8fafc;}'
+      + '#offline-sync-modal .osm-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:42px 16px;color:#64748b;}'
+      + '#offline-sync-modal .osm-empty-icon{width:52px;height:52px;border-radius:999px;background:#e2e8f0;color:#64748b;display:flex;align-items:center;justify-content:center;font-size:22px;margin-bottom:10px;}'
+      + '#offline-sync-modal .osm-footer{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 20px;border-top:1px solid #e2e8f0;background:#fff;}'
+      + '#offline-sync-modal .osm-order-note{font-size:11px;color:#64748b;display:flex;align-items:center;gap:5px;}'
+      + '@media (max-width:600px){#offline-sync-modal .osm-stats{grid-template-columns:repeat(2,minmax(0,1fr));}#offline-sync-modal .osm-tabs{padding:10px 12px 0;gap:4px;}#offline-sync-modal .osm-tab{padding:8px 10px;font-size:12px;}}';
+    document.head.appendChild(style);
+  }
+
+  function statusBadgeStyle(status) {
+    if (status === 'synced') return 'background:#dcfce7;color:#166534;';
+    if (status === 'syncing') return 'background:#dbeafe;color:#1e40af;';
+    if (status === 'conflict') return 'background:#fee2e2;color:#991b1b;';
+    if (status === 'failed') return 'background:#fef3c7;color:#92400e;';
+    return 'background:#e2e8f0;color:#334155;';
+  }
+
+  function statusIcon(status) {
+    if (status === 'synced') return 'fa-check-circle';
+    if (status === 'syncing') return 'fa-spinner fa-spin';
+    if (status === 'conflict') return 'fa-ban';
+    if (status === 'failed') return 'fa-exclamation-triangle';
+    return 'fa-clock-o';
+  }
+
+  function statusLabel(status) {
+    if (status === 'synced') return 'Synced';
+    if (status === 'syncing') return 'Syncing';
+    if (status === 'conflict') return 'Conflict';
+    if (status === 'failed') return 'Failed';
+    return 'Pending';
+  }
+
+  async function clearSyncedRecords() {
+    const counts = { contacts: 0, products: 0, sales: 0 };
+    const stores = [
+      { name: 'offline_contacts', key: 'contacts' },
+      { name: PRODUCT_STORE, key: 'products' },
+      { name: STORE, key: 'sales' }
+    ];
+    for (const entry of stores) {
+      const records = await getAllRecords(entry.name);
+      for (const record of records) {
+        if (record.status === 'synced') {
+          await deleteRecord(entry.name, record.id);
+          counts[entry.key]++;
+        }
+      }
+    }
+    return { ...counts, total: counts.contacts + counts.products + counts.sales };
+  }
+
   function ensureSyncModal() {
+    injectSyncModalStyles();
     if (document.getElementById('offline-sync-modal')) return;
     const overlay = document.createElement('div');
     overlay.id = 'offline-sync-modal';
-    overlay.style.cssText = 'display:none;position:fixed;z-index:10000;inset:0;background:rgba(0,0,0,.35);align-items:center;justify-content:center;padding:16px;';
-    overlay.innerHTML = '<div style="width:min(620px,100%);max-height:80vh;overflow:auto;background:#fff;border-radius:8px;padding:16px"><div style="display:flex;justify-content:space-between;align-items:center"><strong>Offline Sync Status</strong><button type="button" id="offline-sync-close" style="border:0;background:none;font-size:20px">&times;</button></div><div id="offline-sync-summary" style="margin:12px 0"></div><div id="offline-sync-list"></div><div style="margin-top:12px;text-align:right"><button type="button" id="offline-sync-retry" class="btn btn-primary btn-sm">Retry Sync</button></div></div>';
+    overlay.innerHTML = ''
+      + '<div class="osm-dialog" role="dialog" aria-modal="true" aria-label="Offline Sync Details">'
+      + '  <div class="osm-header">'
+      + '    <div class="osm-header-left">'
+      + '      <div class="osm-header-icon"><i class="fa fa-cloud-upload"></i></div>'
+      + '      <div>'
+      + '        <h3 class="osm-title">Offline Sync Center</h3>'
+      + '        <p class="osm-subtitle">Manage queued customers, products, and sales on this device</p>'
+      + '      </div>'
+      + '    </div>'
+      + '    <button type="button" id="offline-sync-close" class="osm-close" aria-label="Close">&times;</button>'
+      + '  </div>'
+      + '  <div id="offline-sync-summary" class="osm-stats">'
+      + '    <div class="osm-stat"><span class="osm-stat-dot" style="background:#64748b"></span><div><div id="osm-count-pending" class="osm-stat-val">0</div><div class="osm-stat-lbl">Pending</div></div></div>'
+      + '    <div class="osm-stat"><span class="osm-stat-dot" style="background:#d97706"></span><div><div id="osm-count-failed" class="osm-stat-val">0</div><div class="osm-stat-lbl">Failed</div></div></div>'
+      + '    <div class="osm-stat"><span class="osm-stat-dot" style="background:#dc2626"></span><div><div id="osm-count-conflict" class="osm-stat-val">0</div><div class="osm-stat-lbl">Conflict</div></div></div>'
+      + '    <div class="osm-stat"><span class="osm-stat-dot" style="background:#16a34a"></span><div><div id="osm-count-synced" class="osm-stat-val">0</div><div class="osm-stat-lbl">Synced</div></div></div>'
+      + '  </div>'
+      + '  <div id="offline-sync-tabs" class="osm-tabs" role="tablist">'
+      + '    <button type="button" role="tab" data-sync-tab="customers" class="osm-tab offline-sync-tab"><i class="fa fa-user"></i> Customers <span id="offline-tab-count-customers" class="osm-tab-count">0</span><span id="offline-tab-alert-customers" class="osm-tab-alert" title="Needs attention"></span></button>'
+      + '    <button type="button" role="tab" data-sync-tab="products" class="osm-tab offline-sync-tab"><i class="fa fa-cube"></i> Products <span id="offline-tab-count-products" class="osm-tab-count">0</span><span id="offline-tab-alert-products" class="osm-tab-alert" title="Needs attention"></span></button>'
+      + '    <button type="button" role="tab" data-sync-tab="sales" class="osm-tab offline-sync-tab"><i class="fa fa-shopping-cart"></i> Sales <span id="offline-tab-count-sales" class="osm-tab-count">0</span><span id="offline-tab-alert-sales" class="osm-tab-alert" title="Needs attention"></span></button>'
+      + '  </div>'
+      + '  <div id="offline-sync-list" class="osm-body"></div>'
+      + '  <div class="osm-footer">'
+      + '    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
+      + '      <button type="button" id="offline-sync-clear-synced" class="osm-btn osm-btn-danger"><i class="fa fa-trash"></i> Clear Synced</button>'
+      + '      <span class="osm-order-note"><i class="fa fa-info-circle"></i> Order: Customers &rarr; Products &rarr; Sales</span>'
+      + '    </div>'
+      + '    <button type="button" id="offline-sync-retry" class="osm-btn osm-btn-primary"><i class="fa fa-refresh"></i> Retry Failed</button>'
+      + '  </div>'
+      + '</div>';
     document.body.appendChild(overlay);
-    document.getElementById('offline-sync-close').addEventListener('click', function () { overlay.style.display = 'none'; });
-    document.getElementById('offline-sync-retry').addEventListener('click', async function () {
+
+    overlay.addEventListener('click', function (event) {
+      if (event.target === overlay) overlay.style.display = 'none';
+    });
+    document.getElementById('offline-sync-close').addEventListener('click', function () {
+      overlay.style.display = 'none';
+    });
+    overlay.querySelectorAll('.offline-sync-tab').forEach(function (tabBtn) {
+      tabBtn.addEventListener('click', function () {
+        activeSyncTab = tabBtn.dataset.syncTab;
+        showSyncModal(activeSyncTab);
+      });
+    });
+    document.getElementById('offline-sync-clear-synced').addEventListener('click', async function () {
       const button = this;
       button.disabled = true;
-      button.textContent = 'Retrying...';
       try {
-        const resetCount = await resetFailedTransactionsForRetry();
-        if (!resetCount) {
-          await syncPending();
-        } else {
-          await syncPending();
+        const cleared = await clearSyncedRecords();
+        if (window.toastr) {
+          if (cleared.total > 0) toastr.success('Cleared ' + cleared.total + ' synced record(s) from IndexedDB.');
+          else toastr.info('No synced records to clear.');
         }
-        await showSyncModal();
+        await showSyncModal(activeSyncTab);
+        updateBanner();
+      } catch (error) {
+        console.error('Offline POS: Could not clear synced records', error);
+        if (window.toastr) toastr.error('Could not clear synced records.');
+      } finally {
+        button.disabled = false;
+      }
+    });
+    document.getElementById('offline-sync-retry').addEventListener('click', async function () {
+      if (isOffline()) {
+        notifyConnectivity(false, true);
+        return;
+      }
+      const button = this;
+      button.disabled = true;
+      button.innerHTML = '<i class="fa fa-spinner fa-spin"></i> Retrying...';
+      try {
+        await resetFailedContactsForRetry();
+        await resetFailedProductsForRetry();
+        await resetFailedTransactionsForRetry();
+        await syncPending();
+        await showSyncModal(activeSyncTab);
         updateBanner();
       } catch (error) {
         console.error('Offline POS: Could not retry sync', error);
         if (window.toastr) toastr.error('Could not retry the offline queue.');
       } finally {
         button.disabled = false;
-        button.textContent = 'Retry Sync';
+        button.innerHTML = '<i class="fa fa-refresh"></i> Retry Failed';
       }
     });
   }
 
-  async function showSyncModal() {
+  function appendSyncCard(container, config) {
+    const status = config.status || 'pending';
+    const card = document.createElement('div');
+    card.className = 'osm-card status-' + status;
+
+    const header = document.createElement('div');
+    header.className = 'osm-card-head';
+
+    const info = document.createElement('div');
+    info.style.cssText = 'min-width:0;flex:1;';
+    const title = document.createElement('div');
+    title.className = 'osm-card-title';
+    title.textContent = config.title;
+    info.appendChild(title);
+
+    if (config.chips && config.chips.length) {
+      const chipsWrap = document.createElement('div');
+      chipsWrap.className = 'osm-chips';
+      config.chips.forEach(function (chipData) {
+        const chip = document.createElement('span');
+        chip.className = 'osm-chip';
+        if (chipData.icon) {
+          const ic = document.createElement('i');
+          ic.className = 'fa ' + chipData.icon;
+          chip.appendChild(ic);
+        }
+        chip.appendChild(document.createTextNode(chipData.text));
+        chipsWrap.appendChild(chip);
+      });
+      info.appendChild(chipsWrap);
+    }
+
+    const badge = document.createElement('span');
+    badge.className = 'osm-badge';
+    badge.style.cssText = statusBadgeStyle(status);
+    const badgeIcon = document.createElement('i');
+    badgeIcon.className = 'fa ' + statusIcon(status);
+    badge.appendChild(badgeIcon);
+    badge.appendChild(document.createTextNode(' ' + statusLabel(status)));
+
+    header.appendChild(info);
+    header.appendChild(badge);
+    card.appendChild(header);
+
+    if (config.warning) {
+      const warnBox = document.createElement('div');
+      warnBox.className = 'osm-callout osm-callout-warn';
+      const ic = document.createElement('i');
+      ic.className = 'fa fa-link';
+      ic.style.marginTop = '2px';
+      const text = document.createElement('span');
+      text.textContent = config.warning;
+      warnBox.appendChild(ic);
+      warnBox.appendChild(text);
+      card.appendChild(warnBox);
+    }
+
+    if (config.error) {
+      const errorBox = document.createElement('div');
+      errorBox.className = 'osm-callout osm-callout-error';
+      const ic = document.createElement('i');
+      ic.className = 'fa fa-exclamation-circle';
+      ic.style.marginTop = '2px';
+      const text = document.createElement('span');
+      text.textContent = config.error;
+      errorBox.appendChild(ic);
+      errorBox.appendChild(text);
+      card.appendChild(errorBox);
+    }
+
+    if (config.actions && config.actions.length) {
+      const actionsRow = document.createElement('div');
+      actionsRow.className = 'osm-actions';
+      config.actions.forEach(function (action) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'osm-btn ' + (action.variant || 'osm-btn-ghost');
+        if (action.icon) {
+          const ic = document.createElement('i');
+          ic.className = 'fa ' + action.icon;
+          btn.appendChild(ic);
+        }
+        btn.appendChild(document.createTextNode(' ' + action.label));
+        btn.addEventListener('click', function () { action.onClick(btn); });
+        actionsRow.appendChild(btn);
+      });
+      card.appendChild(actionsRow);
+    }
+
+    container.appendChild(card);
+  }
+
+  async function showSyncModal(tab) {
     ensureSyncModal();
-    const transactions = await getAllTransactions();
-    const contactMutations = await getAllRecords('offline_contacts');
-    const counts = transactions.reduce(function (result, transaction) {
-      result[transaction.status] = (result[transaction.status] || 0) + 1;
-      return result;
-    }, {});
-    const pendingContacts = contactMutations.filter(function (mutation) { return mutation.status === 'pending' || mutation.status === 'syncing'; }).length;
-    const failedContacts = contactMutations.filter(function (mutation) { return mutation.status === 'failed'; }).length;
-    document.getElementById('offline-sync-summary').textContent = 'Pending: ' + ((counts.pending || 0) + pendingContacts) + ' | Failed: ' + ((counts.failed || 0) + failedContacts) + ' | Conflict: ' + (counts.conflict || 0) + ' | Synced: ' + (counts.synced || 0);
+    if (tab && ['customers', 'products', 'sales'].includes(tab)) {
+      activeSyncTab = tab;
+    }
+
+    const results = await Promise.all([
+      getAllRecords('offline_contacts'),
+      getAllRecords(PRODUCT_STORE),
+      getAllTransactions(),
+      getAllRecords('customers'),
+      getAllRecords('products')
+    ]);
+    const sortNewest = function (a, b) {
+      return new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0);
+    };
+    const contactMutations = results[0].sort(sortNewest);
+    const productMutations = results[1].sort(sortNewest);
+    const transactions = results[2].sort(sortNewest);
+    const customers = results[3];
+    const cachedProducts = results[4];
+
+    const allItems = contactMutations.concat(productMutations, transactions);
+    const pendingTotal = allItems.filter(function (i) { return i.status === 'pending' || i.status === 'syncing'; }).length;
+    const failedTotal = allItems.filter(function (i) { return i.status === 'failed'; }).length;
+    const conflictTotal = allItems.filter(function (i) { return i.status === 'conflict'; }).length;
+    const syncedTotal = allItems.filter(function (i) { return i.status === 'synced'; }).length;
+
+    document.getElementById('osm-count-pending').textContent = String(pendingTotal);
+    document.getElementById('osm-count-failed').textContent = String(failedTotal);
+    document.getElementById('osm-count-conflict').textContent = String(conflictTotal);
+    document.getElementById('osm-count-synced').textContent = String(syncedTotal);
+
+    const clearBtn = document.getElementById('offline-sync-clear-synced');
+    if (clearBtn) {
+      clearBtn.disabled = syncedTotal === 0;
+      clearBtn.innerHTML = '<i class="fa fa-trash"></i> Clear Synced' + (syncedTotal ? ' (' + syncedTotal + ')' : '');
+    }
+
+    document.getElementById('offline-tab-count-customers').textContent = String(contactMutations.length);
+    document.getElementById('offline-tab-count-products').textContent = String(productMutations.length);
+    document.getElementById('offline-tab-count-sales').textContent = String(transactions.length);
+
+    const hasProblem = function (arr) {
+      return arr.some(function (item) { return item.status === 'failed' || item.status === 'conflict'; });
+    };
+    document.getElementById('offline-tab-alert-customers').classList.toggle('is-visible', hasProblem(contactMutations));
+    document.getElementById('offline-tab-alert-products').classList.toggle('is-visible', hasProblem(productMutations));
+    document.getElementById('offline-tab-alert-sales').classList.toggle('is-visible', hasProblem(transactions));
+
+    document.querySelectorAll('.offline-sync-tab').forEach(function (tabBtn) {
+      const isActive = tabBtn.dataset.syncTab === activeSyncTab;
+      tabBtn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      tabBtn.classList.toggle('is-active', isActive);
+    });
 
     const list = document.getElementById('offline-sync-list');
     list.innerHTML = '';
-    contactMutations.filter(function (mutation) { return mutation.status !== 'synced'; }).forEach(function (mutation) {
-      const row = document.createElement('div');
-      row.style.cssText = 'border-top:1px solid #ddd;padding:10px 0';
-      row.textContent = 'Customer ' + mutation.action + ' | ' + (mutation.contact?.name || mutation.contact?.first_name || mutation.local_contact_id) + ' | ' + (mutation.status || 'pending');
-      if (mutation.last_sync_error) {
-        const error = document.createElement('div');
-        error.style.cssText = 'color:#a61b1b;margin-top:4px';
-        error.textContent = 'Error: ' + mutation.last_sync_error;
-        row.appendChild(error);
-      }
-      if (mutation.status === 'failed') {
-        const edit = document.createElement('button');
-        edit.type = 'button';
-        edit.className = 'btn btn-xs btn-primary';
-        edit.textContent = 'Edit';
-        edit.style.marginLeft = '8px';
-        edit.addEventListener('click', function () {
-          openContactMutationEditor(mutation).catch(function (error) {
-            console.error('Offline POS: Could not edit failed customer', error);
-            if (window.toastr) toastr.error(error.message || 'Could not open this customer for correction.');
+
+    const showEmpty = function (icon, titleText, subText) {
+      const empty = document.createElement('div');
+      empty.className = 'osm-empty';
+      empty.innerHTML = '<div class="osm-empty-icon"><i class="fa ' + icon + '"></i></div>'
+        + '<div style="font-weight:700;color:#334155;font-size:14px">' + titleText + '</div>'
+        + '<div style="font-size:12px;margin-top:4px">' + subText + '</div>';
+      list.appendChild(empty);
+    };
+
+    if (activeSyncTab === 'customers') {
+      if (!contactMutations.length) {
+        showEmpty('fa-user', 'No offline customers', 'Customers added or edited offline will appear here.');
+      } else {
+        contactMutations.forEach(function (mutation) {
+          const contact = mutation.contact || {};
+          const name = getContactDisplayName(contact, mutation.local_contact_id);
+          const timeStr = mutation.synced_at || mutation.updated_at || mutation.created_at;
+          const chips = [{ icon: 'fa-tag', text: mutation.action || 'create' }];
+          if (contact.mobile) chips.push({ icon: 'fa-phone', text: contact.mobile });
+          if (mutation.server_contact_id) chips.push({ icon: 'fa-hashtag', text: 'Server ID: ' + mutation.server_contact_id });
+          if (timeStr) chips.push({ icon: 'fa-clock-o', text: new Date(timeStr).toLocaleString() });
+
+          const actions = [];
+          if (mutation.status === 'pending' && !isOffline()) {
+            actions.push({
+              label: 'Sync',
+              icon: 'fa-upload',
+              variant: 'osm-btn-primary',
+              onClick: async function (btn) {
+                btn.disabled = true;
+                try {
+                  await syncPending();
+                  await showSyncModal('customers');
+                  updateBanner();
+                } finally {
+                  btn.disabled = false;
+                }
+              }
+            });
+          }
+          if (mutation.status === 'failed') {
+            actions.push({
+              label: 'Retry',
+              icon: 'fa-refresh',
+              variant: 'osm-btn-success',
+              onClick: async function (btn) {
+                if (isOffline()) { notifyConnectivity(false, true); return; }
+                btn.disabled = true;
+                try {
+                  mutation.status = 'pending';
+                  mutation.retryable = true;
+                  mutation.last_sync_error = null;
+                  mutation.updated_at = new Date().toISOString();
+                  await putRecord('offline_contacts', mutation);
+                  await syncPending();
+                  await showSyncModal('customers');
+                  updateBanner();
+                } finally {
+                  btn.disabled = false;
+                }
+              }
+            });
+            actions.push({
+              label: 'Fill & Save Manually',
+              icon: 'fa-pencil-square-o',
+              variant: 'osm-btn-primary',
+              onClick: function () {
+                openContactMutationEditor(mutation).then(function () {
+                  document.getElementById('offline-sync-modal').style.display = 'none';
+                }).catch(function (error) {
+                  console.error('Offline POS: Could not open customer editor', error);
+                  if (window.toastr) toastr.error(error.message || 'Could not open this customer for manual save.');
+                });
+              }
+            });
+          }
+          if (mutation.status === 'pending' || mutation.status === 'failed') {
+            actions.push({
+              label: 'Discard',
+              icon: 'fa-trash',
+              variant: 'osm-btn-danger',
+              onClick: async function () {
+                await deleteRecord('offline_contacts', mutation.id);
+                if (mutation.action === 'create' && mutation.local_contact_id) {
+                  await deleteRecord('customers', mutation.local_contact_id);
+                }
+                await showSyncModal('customers');
+                updateBanner();
+              }
+            });
+          }
+          appendSyncCard(list, {
+            title: name,
+            chips: chips,
+            status: mutation.status || 'pending',
+            error: mutation.last_sync_error,
+            actions: actions
           });
         });
-        row.appendChild(edit);
       }
-      list.appendChild(row);
-    });
-    transactions.filter(function (transaction) { return transaction.status !== 'synced'; }).forEach(function (transaction) {
-      const row = document.createElement('div');
-      row.style.cssText = 'border-top:1px solid #ddd;padding:10px 0';
-      row.textContent = transaction.id + ' | ' + (transaction.status || 'pending') + ' | ' + (transaction.created_at || '');
-      if (transaction.last_sync_error) {
-        const error = document.createElement('div');
-        error.style.cssText = 'color:#a61b1b;margin-top:4px';
-        error.textContent = 'Error: ' + transaction.last_sync_error;
-        row.appendChild(error);
-      }
+    } else if (activeSyncTab === 'products') {
+      if (!productMutations.length) {
+        showEmpty('fa-cube', 'No offline products', 'Quick-add products created offline will appear here.');
+      } else {
+        productMutations.forEach(function (mutation) {
+          const prod = mutation.product || {};
+          const timeStr = mutation.synced_at || mutation.updated_at || mutation.created_at;
+          const chips = [{ icon: 'fa-barcode', text: prod.sku ? 'SKU: ' + prod.sku : 'Auto SKU' }];
+          if (prod.single_dsp) chips.push({ icon: 'fa-money', text: 'Price: ' + prod.single_dsp });
+          if (mutation.server_product_id) chips.push({ icon: 'fa-hashtag', text: 'Server ID: ' + mutation.server_product_id });
+          if (timeStr) chips.push({ icon: 'fa-clock-o', text: new Date(timeStr).toLocaleString() });
 
-      getRecord('receipts', transaction.id).then(function (receipt) {
-        if (!receipt?.html) return;
-        const print = document.createElement('button');
-        print.type = 'button';
-        print.className = 'btn btn-xs btn-default';
-        print.textContent = 'Print Receipt';
-        print.style.marginLeft = '8px';
-        print.addEventListener('click', function () { printOfflineReceipt(receipt.html); });
-        row.appendChild(print);
-      }).catch(console.error);
-
-      if (transaction.status === 'pending') {
-        const syncOne = document.createElement('button');
-        syncOne.type = 'button';
-        syncOne.className = 'btn btn-xs btn-primary';
-        syncOne.textContent = 'Sync';
-        syncOne.style.marginLeft = '8px';
-        syncOne.addEventListener('click', async function () {
-          syncOne.disabled = true;
-          syncOne.textContent = 'Syncing...';
-          try {
-            await syncPending(transaction.id);
-            await showSyncModal();
-            updateBanner();
-          } catch (error) {
-            console.error('Offline POS: Could not sync transaction', error);
-            if (window.toastr) toastr.error(error.message || 'Could not sync this offline sale.');
-          } finally {
-            syncOne.disabled = false;
-            syncOne.textContent = 'Sync';
+          const actions = [];
+          if (mutation.status === 'pending' && !isOffline()) {
+            actions.push({
+              label: 'Sync',
+              icon: 'fa-upload',
+              variant: 'osm-btn-primary',
+              onClick: async function (btn) {
+                btn.disabled = true;
+                try {
+                  await syncPending();
+                  await showSyncModal('products');
+                  updateBanner();
+                } finally {
+                  btn.disabled = false;
+                }
+              }
+            });
           }
-        });
-        row.appendChild(syncOne);
-
-        const discard = document.createElement('button');
-        discard.type = 'button';
-        discard.className = 'btn btn-xs btn-danger';
-        discard.textContent = 'Discard';
-        discard.style.marginLeft = '8px';
-        discard.addEventListener('click', function () {
-          deleteOfflineTransaction(transaction.id).then(showSyncModal).catch(console.error);
-        });
-        row.appendChild(discard);
-      }
-
-      if (transaction.status === 'failed') {
-        const retry = document.createElement('button');
-        retry.type = 'button';
-        retry.className = 'btn btn-xs btn-success';
-        retry.textContent = 'Retry';
-        retry.style.marginLeft = '8px';
-        retry.addEventListener('click', async function () {
-          retry.disabled = true;
-          retry.textContent = 'Retrying...';
-          try {
-            await resetTransactionForRetry(transaction.id);
-            await syncPending(transaction.id);
-            await showSyncModal();
-            updateBanner();
-          } catch (error) {
-            console.error('Offline POS: Could not retry transaction', error);
-            if (window.toastr) toastr.error(error.message || 'Could not retry this offline sale.');
-          } finally {
-            retry.disabled = false;
-            retry.textContent = 'Retry';
+          if (mutation.status === 'failed') {
+            actions.push({
+              label: 'Retry',
+              icon: 'fa-refresh',
+              variant: 'osm-btn-success',
+              onClick: async function (btn) {
+                if (isOffline()) { notifyConnectivity(false, true); return; }
+                btn.disabled = true;
+                try {
+                  await resetProductForRetry(mutation.id);
+                  await syncPending();
+                  await showSyncModal('products');
+                  updateBanner();
+                } catch (error) {
+                  console.error('Offline POS: Could not retry product', error);
+                  if (window.toastr) toastr.error(error.message || 'Could not retry this offline product.');
+                } finally {
+                  btn.disabled = false;
+                }
+              }
+            });
+            actions.push({
+              label: 'Fill & Save Manually',
+              icon: 'fa-pencil-square-o',
+              variant: 'osm-btn-primary',
+              onClick: function () {
+                openProductMutationEditor(mutation).then(function () {
+                  document.getElementById('offline-sync-modal').style.display = 'none';
+                }).catch(function (error) {
+                  console.error('Offline POS: Could not open product editor', error);
+                  if (window.toastr) toastr.error(error.message || 'Could not open this product for manual save.');
+                });
+              }
+            });
           }
+          if (mutation.status === 'pending' || mutation.status === 'failed') {
+            actions.push({
+              label: 'Discard',
+              icon: 'fa-trash',
+              variant: 'osm-btn-danger',
+              onClick: async function () {
+                await deleteRecord(PRODUCT_STORE, mutation.id);
+                if (mutation.local_variation_id) await deleteRecord('products', mutation.local_variation_id);
+                await showSyncModal('products');
+                updateBanner();
+              }
+            });
+          }
+          appendSyncCard(list, {
+            title: prod.name || mutation.local_product_id,
+            chips: chips,
+            status: mutation.status || 'pending',
+            error: mutation.last_sync_error,
+            actions: actions
+          });
         });
-        row.appendChild(retry);
-
-        const discard = document.createElement('button');
-        discard.type = 'button';
-        discard.className = 'btn btn-xs btn-danger';
-        discard.textContent = 'Discard';
-        discard.style.marginLeft = '8px';
-        discard.addEventListener('click', function () {
-          deleteOfflineTransaction(transaction.id).then(showSyncModal).catch(console.error);
-        });
-        row.appendChild(discard);
       }
+    } else {
+      if (!transactions.length) {
+        showEmpty('fa-shopping-cart', 'No offline sales', 'Sales saved while offline will appear here.');
+      } else {
+        const preloaded = { contactMutations, productMutations, customers, cachedProducts };
+        for (const transaction of transactions) {
+          const lines = getProductLines(transaction.payload);
+          const customer = customers.find(function (item) {
+            return String(item.id) === String(transaction.payload?.contact_id);
+          });
+          const itemNames = lines.map(function (line) {
+            const cached = cachedProducts.find(function (product) {
+              return String(product.variation_id || product.id) === String(line.variation_id || line.product_id);
+            });
+            return cached?.name || line.product_name || line.name || ('Product ' + (line.product_id || ''));
+          });
+          const timeStr = transaction.synced_at || transaction.updated_at || transaction.created_at;
+          const chips = [
+            { icon: 'fa-user', text: customer?.name || customer?.supplier_business_name || 'Walk-in Customer' },
+            { icon: 'fa-cubes', text: lines.length + ' item(s)' + (itemNames.length ? ': ' + itemNames.slice(0, 2).join(', ') + (itemNames.length > 2 ? '…' : '') : '') },
+            { icon: 'fa-money', text: 'Total: ' + (transaction.payload?.final_total || '0.00') }
+          ];
+          if (transaction.server_transaction_id) chips.push({ icon: 'fa-hashtag', text: 'Invoice ID: ' + transaction.server_transaction_id });
+          if (timeStr) chips.push({ icon: 'fa-clock-o', text: new Date(timeStr).toLocaleString() });
 
-      if (transaction.status === 'conflict') {
-        const edit = document.createElement('button');
-        edit.type = 'button';
-        edit.className = 'btn btn-xs btn-primary';
-        edit.textContent = 'Edit';
-        edit.style.marginLeft = '8px';
-        edit.addEventListener('click', function () {
-          restoreOfflineDraft({ payload: transaction.payload }).then(function () {
-            document.getElementById('offline-sync-modal').style.display = 'none';
-          }).catch(console.error);
-        });
-        row.appendChild(edit);
+          const deps = transaction.status === 'synced'
+            ? { hasMissing: false, customer: null, products: [], message: null }
+            : await getUnsyncedSaleDependencies(transaction, preloaded);
 
-        const discard = document.createElement('button');
-        discard.type = 'button';
-        discard.className = 'btn btn-xs btn-danger';
-        discard.textContent = 'Discard';
-        discard.style.marginLeft = '8px';
-        discard.addEventListener('click', function () {
-          deleteOfflineTransaction(transaction.id).then(showSyncModal).catch(console.error);
-        });
-        row.appendChild(discard);
+          const actions = [];
+          const receipt = await getRecord('receipts', transaction.id).catch(function () { return null; });
+          if (receipt?.html) {
+            actions.push({
+              label: 'Print Receipt',
+              icon: 'fa-print',
+              variant: 'osm-btn-ghost',
+              onClick: function () { printOfflineReceipt(receipt.html); }
+            });
+          }
+          if (deps.customer) {
+            actions.push({
+              label: 'Go to Customers',
+              icon: 'fa-user',
+              variant: 'osm-btn-warning',
+              onClick: function () { showSyncModal('customers'); }
+            });
+          }
+          if (deps.products.length) {
+            actions.push({
+              label: 'Go to Products',
+              icon: 'fa-cube',
+              variant: 'osm-btn-warning',
+              onClick: function () { showSyncModal('products'); }
+            });
+          }
+          if (transaction.status === 'pending' && !isOffline()) {
+            actions.push({
+              label: 'Sync',
+              icon: 'fa-upload',
+              variant: 'osm-btn-primary',
+              onClick: async function (btn) {
+                if (deps.hasMissing) {
+                  transaction.last_sync_error = deps.message;
+                  transaction.updated_at = new Date().toISOString();
+                  await putTransaction(transaction);
+                  if (window.toastr) toastr.warning(deps.message);
+                  await showSyncModal('sales');
+                  return;
+                }
+                btn.disabled = true;
+                try {
+                  await syncPending(transaction.id);
+                  await showSyncModal('sales');
+                  updateBanner();
+                } catch (error) {
+                  console.error('Offline POS: Could not sync transaction', error);
+                  if (window.toastr) toastr.error(error.message || 'Could not sync this offline sale.');
+                } finally {
+                  btn.disabled = false;
+                }
+              }
+            });
+          }
+          if (transaction.status === 'failed' || transaction.status === 'conflict') {
+            actions.push({
+              label: 'Retry',
+              icon: 'fa-refresh',
+              variant: 'osm-btn-success',
+              onClick: async function (btn) {
+                if (isOffline()) { notifyConnectivity(false, true); return; }
+                const liveDeps = await getUnsyncedSaleDependencies(transaction);
+                if (liveDeps.hasMissing) {
+                  transaction.last_sync_error = liveDeps.message;
+                  transaction.updated_at = new Date().toISOString();
+                  await putTransaction(transaction);
+                  if (window.toastr) toastr.warning(liveDeps.message);
+                  await showSyncModal('sales');
+                  return;
+                }
+                btn.disabled = true;
+                try {
+                  await resetTransactionForRetry(transaction.id);
+                  await syncPending(transaction.id);
+                  await showSyncModal('sales');
+                  updateBanner();
+                } catch (error) {
+                  console.error('Offline POS: Could not retry transaction', error);
+                  if (window.toastr) toastr.error(error.message || 'Could not retry this offline sale.');
+                } finally {
+                  btn.disabled = false;
+                }
+              }
+            });
+            actions.push({
+              label: 'Fill & Save Manually',
+              icon: 'fa-pencil-square-o',
+              variant: 'osm-btn-primary',
+              onClick: function () {
+                openSaleMutationEditor(transaction).then(function () {
+                  document.getElementById('offline-sync-modal').style.display = 'none';
+                }).catch(function (error) {
+                  console.error('Offline POS: Could not load failed sale into POS', error);
+                  if (window.toastr) toastr.error(error.message || 'Could not load this sale into POS.');
+                });
+              }
+            });
+          }
+          if (transaction.status === 'pending' || transaction.status === 'failed' || transaction.status === 'conflict') {
+            actions.push({
+              label: 'Discard',
+              icon: 'fa-trash',
+              variant: 'osm-btn-danger',
+              onClick: async function () {
+                await deleteOfflineTransaction(transaction.id);
+                await showSyncModal('sales');
+                updateBanner();
+              }
+            });
+          }
+
+          appendSyncCard(list, {
+            title: 'Sale ' + transaction.id.slice(0, 8),
+            chips: chips,
+            status: transaction.status || 'pending',
+            warning: deps.hasMissing ? deps.message : null,
+            error: (!deps.hasMissing || (transaction.last_sync_error && transaction.last_sync_error !== deps.message)) ? transaction.last_sync_error : null,
+            actions: actions
+          });
+        }
       }
-
-      list.appendChild(row);
-    });
-
-    getAllRecords('offline_drafts').then(function (drafts) {
-      drafts.forEach(function (draft) {
-        const row = document.createElement('div');
-        row.style.cssText = 'border-top:1px solid #ddd;padding:10px 0';
-        row.textContent = 'Draft ' + (draft.status || '') + ' | ' + (draft.updated_at || '');
-        const restore = document.createElement('button');
-        restore.type = 'button';
-        restore.className = 'btn btn-xs btn-primary';
-        restore.textContent = 'Restore';
-        restore.style.marginLeft = '8px';
-        restore.addEventListener('click', function () {
-          restoreOfflineDraft(draft).then(function () {
-            document.getElementById('offline-sync-modal').style.display = 'none';
-          }).catch(console.error);
-        });
-        row.appendChild(restore);
-        list.appendChild(row);
-      });
-    }).catch(console.error);
+    }
 
     document.getElementById('offline-sync-modal').style.display = 'flex';
   }
@@ -743,6 +1348,15 @@ const PRODUCT_STORE = 'offline_products';
           retry.disabled = true;
           retry.textContent = 'Retrying...';
           try {
+            const deps = await getUnsyncedSaleDependencies(transaction);
+            if (deps.hasMissing) {
+              transaction.last_sync_error = deps.message;
+              transaction.updated_at = new Date().toISOString();
+              await putTransaction(transaction);
+              if (window.toastr) toastr.warning(deps.message);
+              await renderOfflineTransactions(container);
+              return;
+            }
             await resetTransactionForRetry(transaction.id);
             await syncPending(transaction.id);
             await renderOfflineTransactions(container);
@@ -804,13 +1418,16 @@ const PRODUCT_STORE = 'offline_products';
     const activeOfflinePane = document.querySelector('#tab_offline.active, #tab_offline_sidebar.active');
     if (activeOfflinePane) renderOfflineTransactions(activeOfflinePane.id).catch(console.error);
 
-    Promise.all([getAllTransactions(), getAllRecords('offline_contacts')]).then(function (results) {
+    Promise.all([getAllTransactions(), getAllRecords('offline_contacts'), getAllRecords(PRODUCT_STORE)]).then(function (results) {
       const transactions = results[0];
       const contactMutations = results[1];
+      const productMutations = results[2];
       const pending = transactions.filter(function (transaction) { return transaction.status === 'pending' || transaction.status === 'syncing'; }).length
-        + contactMutations.filter(function (mutation) { return mutation.status === 'pending' || mutation.status === 'syncing'; }).length;
+        + contactMutations.filter(function (mutation) { return mutation.status === 'pending' || mutation.status === 'syncing'; }).length
+        + productMutations.filter(function (mutation) { return mutation.status === 'pending' || mutation.status === 'syncing'; }).length;
       const failed = transactions.filter(function (transaction) { return transaction.status === 'failed' || transaction.status === 'conflict'; }).length
-        + contactMutations.filter(function (mutation) { return mutation.status === 'failed'; }).length;
+        + contactMutations.filter(function (mutation) { return mutation.status === 'failed'; }).length
+        + productMutations.filter(function (mutation) { return mutation.status === 'failed'; }).length;
       banner.style.display = isPOSPage || !online || pending > 0 || failed > 0 ? 'flex' : 'none';
       banner.style.background = online ? '#f8fafc' : '#fff1f2';
       banner.style.color = online ? '#334155' : '#9f1239';
@@ -958,10 +1575,34 @@ const PRODUCT_STORE = 'offline_products';
     return entity + ' failed' + statusDetail + '. Check the saved data and try again.';
   }
 
+  async function parseSyncResponse(response) {
+    const text = await response.text();
+    if (!text) {
+      return { success: false, message: 'Empty server response (HTTP ' + response.status + ').' };
+    }
+    try {
+      return JSON.parse(text);
+    } catch (e) {
+      if (response.status === 419) {
+        return { success: false, message: 'Session expired (HTTP 419). Reload the page while online and retry.' };
+      }
+      if (response.status === 401 || response.status === 403) {
+        return { success: false, message: 'Unauthorized or permission denied (HTTP ' + response.status + ').' };
+      }
+      const stripped = text.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      return {
+        success: false,
+        message: 'HTTP ' + response.status + ': ' + (stripped.slice(0, 240) || response.statusText || 'Unexpected non-JSON response')
+      };
+    }
+  }
+
   async function processSyncQueue(transactionId) {
     if (isOffline()) return;
-    await syncOfflineProducts();
+    // Strict sync order: Customers -> Products -> Sales (automatic, manual, and retry)
     await syncOfflineContacts();
+    await syncOfflineProducts();
     let transactions;
     if (transactionId) {
       const transaction = await getTransactionById(transactionId);
@@ -973,7 +1614,9 @@ const PRODUCT_STORE = 'offline_products';
     }
     const readyTransactions = [];
     for (const transaction of transactions) {
-      if (await resolveOfflineCustomerId(transaction)) readyTransactions.push(transaction);
+      const customerReady = await resolveOfflineCustomerId(transaction);
+      const productsReady = customerReady ? await resolveOfflineProductIds(transaction) : false;
+      if (customerReady && productsReady) readyTransactions.push(transaction);
     }
     transactions = readyTransactions;
     if (!transactions.length) return;
@@ -1008,7 +1651,7 @@ const PRODUCT_STORE = 'offline_products';
           },
           body: JSON.stringify({ client_uuid: transaction.id, transaction: transaction.payload })
         });
-        const result = await response.json();
+        const result = await parseSyncResponse(response);
         if (response.ok && result.success) {
           await markSynced(transaction.id, result);
         } else if (response.status === 409 || result.conflict) {
@@ -1042,9 +1685,23 @@ const PRODUCT_STORE = 'offline_products';
       return true;
     }
 
-    transaction.last_sync_error = customerMutation?.last_sync_error
-      ? 'Waiting for customer sync: ' + customerMutation.last_sync_error
-      : 'Waiting for the offline customer to sync before this sale can be sent.';
+    const name = getContactDisplayName(customerMutation?.contact, 'Offline Customer');
+    transaction.last_sync_error = 'Please sync customer "' + name + '" first before retrying this sale.'
+      + (customerMutation?.last_sync_error ? ' (' + customerMutation.last_sync_error + ')' : '');
+    transaction.updated_at = new Date().toISOString();
+    await putTransaction(transaction);
+    return false;
+  }
+
+  async function resolveOfflineProductIds(transaction) {
+    const deps = await getUnsyncedSaleDependencies(transaction);
+    if (!deps.products.length) return true;
+
+    const productNames = deps.products.map(function (p) { return '"' + p.name + '"'; }).join(', ');
+    const firstError = deps.products.find(function (p) { return p.error; })?.error;
+    transaction.last_sync_error = 'Please sync ' + (deps.products.length > 1 ? 'products ' : 'product ')
+      + productNames + ' first before retrying this sale.'
+      + (firstError ? ' (' + firstError + ')' : '');
     transaction.updated_at = new Date().toISOString();
     await putTransaction(transaction);
     return false;
@@ -1081,7 +1738,7 @@ const PRODUCT_STORE = 'offline_products';
             contact: mutation.contact
           })
         });
-        const result = await response.json();
+        const result = await parseSyncResponse(response);
         if (!response.ok || !result.success) {
           mutation.status = 'failed';
           mutation.retryable = response.status >= 500 && mutation.sync_attempts < 5;
@@ -1133,7 +1790,7 @@ const PRODUCT_STORE = 'offline_products';
             product: mutation.product
           })
         });
-        const result = await response.json();
+        const result = await parseSyncResponse(response);
         if (!response.ok || !result.success) {
           mutation.status = 'failed';
           mutation.retryable = response.status >= 500 && mutation.sync_attempts < 5;
@@ -1159,7 +1816,8 @@ const PRODUCT_STORE = 'offline_products';
   async function reconcileSyncedProduct(mutation, result) {
     const product = result.product;
     const variation = result.variation;
-    const localId = mutation.local_product_id;
+    const localProductId = mutation.local_product_id;
+    const localVariationId = mutation.local_variation_id;
 
     if (!product?.id || !variation?.id) {
       mutation.status = 'failed';
@@ -1169,11 +1827,32 @@ const PRODUCT_STORE = 'offline_products';
       return;
     }
 
+    const existingLocal = localVariationId ? await getRecord('products', localVariationId) : null;
+    if (localVariationId && String(localVariationId) !== String(variation.id)) {
+      await deleteRecord('products', localVariationId);
+    }
+
+    const sellPriceExc = Number(variation.default_sell_price ?? existingLocal?.sell_price_exc_tax ?? parsePosNumber(mutation.product?.single_dsp));
+    const sellPriceInc = Number(variation.sell_price_inc_tax ?? existingLocal?.sell_price_inc_tax ?? parsePosNumber(mutation.product?.single_dsp_inc_tax));
+
     const productData = {
+      ...existingLocal,
       ...mutation.product,
       id: variation.id,
       product_id: product.id,
       variation_id: variation.id,
+      name: product.name || mutation.product?.name || existingLocal?.name || '',
+      product_name: product.name || mutation.product?.name || existingLocal?.product_name || '',
+      sku: product.sku || mutation.product?.sku || existingLocal?.sku || '',
+      sub_sku: variation.sub_sku || product.sku || existingLocal?.sub_sku || '',
+      sell_price: sellPriceExc,
+      sell_price_exc_tax: sellPriceExc,
+      default_sell_price: sellPriceExc,
+      unit_price: sellPriceExc,
+      sell_price_inc_tax: sellPriceInc,
+      unit_price_inc_tax: sellPriceInc,
+      enable_stock: product.enable_stock != null ? Number(product.enable_stock) : (existingLocal?.enable_stock || 0),
+      pending_sync_id: null,
       server_product_id: product.id,
       server_variation_id: variation.id,
       updated_at: new Date().toISOString()
@@ -1181,37 +1860,44 @@ const PRODUCT_STORE = 'offline_products';
 
     await putRecord('products', productData);
 
-    if (localId && localId !== variation.id) {
-      await replaceProductId('offline_transactions', localId, variation.id, product.id);
-      await replaceProductId('offline_drafts', localId, variation.id, product.id);
-      const cart = await getRecord('offline_cart', 'current');
-      if (cart?.payload) {
-        let updated = false;
-        const products = getProductLines(cart.payload);
-        products.forEach(function (line) {
-          if (String(line.variation_id || line.product_id) === String(localId)) {
-            line.variation_id = variation.id;
-            line.product_id = product.id;
-            updated = true;
-          }
-        });
-        if (updated) await putRecord('offline_cart', cart);
-      }
+    await replaceProductId('offline_transactions', localVariationId, localProductId, variation.id, product.id, 'payload');
+    await replaceProductId('offline_drafts', localVariationId, localProductId, variation.id, product.id, 'payload');
+    const cart = await getRecord('offline_cart', 'current');
+    if (cart?.payload) {
+      let updated = false;
+      const products = getProductLines(cart.payload);
+      products.forEach(function (line) {
+        if ((localVariationId && String(line.variation_id || '') === String(localVariationId))
+          || (localProductId && String(line.product_id || '') === String(localProductId))) {
+          line.variation_id = variation.id;
+          line.product_id = product.id;
+          updated = true;
+        }
+      });
+      if (updated) await putRecord('offline_cart', cart);
     }
 
-    // Delete the synced product mutation from IndexedDB to prevent bloat
-    // The server now holds the source of truth with is_offline flag
-    await deleteRecord(PRODUCT_STORE, mutation.id);
+    // Keep synced product record in IndexedDB until the user clears synced items
+    const syncedAt = new Date().toISOString();
+    mutation.status = 'synced';
+    mutation.retryable = false;
+    mutation.server_product_id = product.id;
+    mutation.server_variation_id = variation.id;
+    mutation.last_sync_error = null;
+    mutation.synced_at = syncedAt;
+    mutation.updated_at = syncedAt;
+    await putRecord(PRODUCT_STORE, mutation);
   }
 
-  async function replaceProductId(storeName, localVariationId, serverVariationId, serverProductId, payloadKey) {
+  async function replaceProductId(storeName, localVariationId, localProductId, serverVariationId, serverProductId, payloadKey) {
     const records = await getAllRecords(storeName);
     for (const record of records) {
       if (record[payloadKey]) {
         let updated = false;
         const products = getProductLines(record[payloadKey]);
         products.forEach(function (line) {
-          if (String(line.variation_id || line.product_id) === String(localVariationId)) {
+          if ((localVariationId && String(line.variation_id || '') === String(localVariationId))
+            || (localProductId && String(line.product_id || '') === String(localProductId))) {
             line.variation_id = serverVariationId;
             line.product_id = serverProductId;
             updated = true;
@@ -1253,9 +1939,15 @@ const PRODUCT_STORE = 'offline_products';
       }
     }
 
-    // Delete the synced contact mutation from IndexedDB to prevent bloat
-    // The server now holds the source of truth with is_offline flag
-    await deleteRecord('offline_contacts', mutation.id);
+    // Keep synced contact record in IndexedDB until the user clears synced items
+    const syncedAt = new Date().toISOString();
+    mutation.status = 'synced';
+    mutation.retryable = false;
+    mutation.server_contact_id = contactId;
+    mutation.last_sync_error = null;
+    mutation.synced_at = syncedAt;
+    mutation.updated_at = syncedAt;
+    await putRecord('offline_contacts', mutation);
   }
 
   async function replaceContactId(storeName, localId, serverId, payloadKey) {
@@ -1533,9 +2225,15 @@ const PRODUCT_STORE = 'offline_products';
             }).catch(console.error);
           }
 
-          // Delete the synced transaction from IndexedDB to prevent bloat
-          // The server now holds the source of truth with is_offline flag
-          store.delete(id);
+          // Keep synced transaction in IndexedDB until the user clears synced items
+          const syncedAt = new Date().toISOString();
+          request.result.status = 'synced';
+          request.result.retryable = false;
+          request.result.server_transaction_id = result.transaction_id || null;
+          request.result.last_sync_error = null;
+          request.result.synced_at = syncedAt;
+          request.result.updated_at = syncedAt;
+          store.put(request.result);
 
           preloadReferenceData().catch(console.error);
         }
@@ -1755,7 +2453,7 @@ const PRODUCT_STORE = 'offline_products';
     const business = settings?.business || {};
     const requiresServerRow = requiresCachedServerRow(product, business);
 
-    if (!cachedRow?.html && requiresServerRow) {
+    if (!cachedRow?.html && requiresServerRow && !String(variationId).startsWith('local-variation-')) {
       throw new Error(product.name + ' is ' + describeSpecialProduct(product) + ' and needs its full POS row cached online before it can be sold offline. Open this product while online once, then retry.');
     }
 
@@ -1880,7 +2578,67 @@ const PRODUCT_STORE = 'offline_products';
     });
   }
 
+  function populateFormFields(form, data) {
+    if (!form || !data) return;
+    const flat = flattenPayload(data);
+    Array.from(form.elements).forEach(function (field) {
+      if (!field.name || field.name === '_token' || field.name === '_method' || field.type === 'file') return;
+      const baseName = field.name.replace(/\[\]$/, '');
+      const rawValue = field.name in data
+        ? data[field.name]
+        : (baseName in data ? data[baseName] : (field.name in flat ? flat[field.name] : (baseName in flat ? flat[baseName] : undefined)));
+      if (rawValue == null) return;
+
+      if (field.type === 'radio') {
+        field.checked = String(rawValue) === field.value;
+      } else if (field.type === 'checkbox') {
+        field.checked = Array.isArray(rawValue)
+          ? rawValue.map(String).includes(field.value)
+          : (String(rawValue) === '1' || rawValue === true || String(rawValue) === field.value);
+      } else if (field instanceof HTMLSelectElement && field.multiple) {
+        const selected = (Array.isArray(rawValue) ? rawValue : [rawValue]).map(String);
+        Array.from(field.options).forEach(function (option) { option.selected = selected.includes(option.value); });
+      } else {
+        field.value = Array.isArray(rawValue) ? rawValue[0] : rawValue;
+      }
+      if (window.jQuery && (field.classList.contains('select2') || field.type === 'checkbox')) {
+        if (field.type === 'checkbox' && window.jQuery(field).data('iCheck')) {
+          window.jQuery(field).iCheck(field.checked ? 'check' : 'uncheck');
+        } else if (field.classList.contains('select2')) {
+          window.jQuery(field).trigger('change');
+        }
+      }
+    });
+  }
+
   async function openContactMutationEditor(mutation) {
+    const cachedCustomer = await getRecord('customers', mutation.local_contact_id);
+    const customer = {
+      ...cachedCustomer,
+      ...mutation.contact,
+      id: mutation.local_contact_id,
+      type: mutation.contact?.type || cachedCustomer?.type || 'customer'
+    };
+
+    const existingModal = document.querySelector('.contact_modal');
+    const liveCreateForm = existingModal?.querySelector('form#quick_add_contact');
+    if (mutation.action === 'create' && liveCreateForm) {
+      liveCreateForm.reset();
+      liveCreateForm.dataset.offlineContactMutationId = mutation.id;
+      delete liveCreateForm.dataset.offlineMutationId;
+      populateFormFields(liveCreateForm, customer);
+      if (window.jQuery) {
+        const $modal = window.jQuery(existingModal);
+        $modal.one('shown.bs.modal', function () {
+          populateFormFields(liveCreateForm, customer);
+        });
+        $modal.modal('show');
+      } else {
+        existingModal.style.display = 'block';
+      }
+      return;
+    }
+
     let templateRecord = await getRecord('sync_metadata', 'offline_customer_create_form');
     if (!templateRecord?.value && !isOffline()) {
       const response = await fetch('/contacts/create?type=customer', { credentials: 'same-origin' });
@@ -1894,31 +2652,179 @@ const PRODUCT_STORE = 'offline_products';
       }
     }
 
-    const cachedCustomer = await getRecord('customers', mutation.local_contact_id);
-    const customer = {
-      ...cachedCustomer,
-      ...mutation.contact,
-      id: mutation.local_contact_id,
-      type: mutation.contact?.type || cachedCustomer?.type || 'customer'
-    };
     const html = buildOfflineEditForm(templateRecord?.value, customer);
     if (!html) throw new Error('The customer form is not cached. Open the customer form online, then try again.');
 
-    let modal = document.querySelector('.contact_modal');
+    let modal = existingModal;
     if (!modal) {
       modal = document.createElement('div');
       modal.className = 'modal fade contact_modal';
       modal.tabIndex = -1;
       document.body.appendChild(modal);
     }
-    modal.innerHTML = html;
+    if (window.jQuery) window.jQuery(modal).html(html);
+    else modal.innerHTML = html;
     const form = modal.querySelector('#contact_edit_form');
     if (!form) throw new Error('Could not prepare the customer correction form.');
+    form.dataset.offlineContactMutationId = mutation.id;
     form.dataset.offlineMutationId = mutation.id;
     populateContactForm(form, customer);
 
     if (window.jQuery) window.jQuery(modal).modal('show');
     else modal.style.display = 'block';
+  }
+
+  async function openProductMutationEditor(mutation) {
+    let templateRecord = await getRecord('sync_metadata', 'offline_product_create_form');
+    if (!isOffline()) {
+      const response = await fetch('/products/quick_add?product_for=pos', {
+        headers: { 'Accept': 'text/html', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin'
+      });
+      if (response.ok) {
+        templateRecord = { value: await response.text() };
+        await putRecord('sync_metadata', {
+          key: 'offline_product_create_form',
+          value: templateRecord.value,
+          updated_at: new Date().toISOString()
+        });
+      }
+    }
+    if (!templateRecord?.value) {
+      throw new Error('The product form is not cached. Open the quick-add product modal online once, then try again.');
+    }
+
+    let modal = document.querySelector('.quick_add_product_modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.className = 'modal fade quick_add_product_modal';
+      modal.tabIndex = -1;
+      document.body.appendChild(modal);
+    }
+
+    if (window.jQuery) {
+      const $modal = window.jQuery(modal);
+      $modal.html(templateRecord.value);
+      const form = modal.querySelector('#quick_add_product_form');
+      if (!form) throw new Error('Could not prepare the product form.');
+      form.dataset.offlineProductMutationId = mutation.id;
+      populateFormFields(form, mutation.product);
+      $modal.one('shown.bs.modal', function () {
+        populateFormFields(form, mutation.product);
+      });
+      $modal.modal('show');
+    } else {
+      modal.innerHTML = templateRecord.value;
+      const form = modal.querySelector('#quick_add_product_form');
+      if (!form) throw new Error('Could not prepare the product form.');
+      form.dataset.offlineProductMutationId = mutation.id;
+      populateFormFields(form, mutation.product);
+      modal.style.display = 'block';
+    }
+  }
+
+  async function openSaleMutationEditor(transaction) {
+    const form = document.getElementById('add_pos_sell_form');
+    if (!form) throw new Error('Open /pos/create to load and save this sale manually.');
+
+    const payload = transaction.payload || {};
+    const cachedProducts = await getAllRecords('products');
+    const customers = await getAllRecords('customers');
+
+    if (payload.contact_id) {
+      const customerSelect = document.getElementById('customer_id');
+      if (customerSelect) {
+        let option = Array.from(customerSelect.options).find(function (opt) {
+          return String(opt.value) === String(payload.contact_id);
+        });
+        if (!option) {
+          const customer = customers.find(function (c) { return String(c.id) === String(payload.contact_id); });
+          option = document.createElement('option');
+          option.value = payload.contact_id;
+          option.textContent = customer?.name || customer?.supplier_business_name || ('Customer ' + payload.contact_id);
+          customerSelect.appendChild(option);
+        }
+        customerSelect.value = String(payload.contact_id);
+        if (window.jQuery) window.jQuery(customerSelect).trigger('change');
+      }
+    }
+
+    const tbody = document.querySelector('#pos_table tbody');
+    const lines = getProductLines(payload);
+    if (tbody && lines.length) {
+      tbody.innerHTML = '';
+      let rowIndex = 0;
+      for (const line of lines) {
+        const cached = cachedProducts.find(function (p) {
+          return String(p.variation_id || p.id) === String(line.variation_id || line.product_id);
+        });
+        const merged = {
+          ...(cached || {}),
+          product_id: line.product_id || cached?.product_id || '',
+          variation_id: line.variation_id || cached?.variation_id || '',
+          name: cached?.name || line.product_name || line.name || ('Product ' + (line.product_id || '')),
+          sell_price_exc_tax: line.unit_price ?? cached?.sell_price_exc_tax ?? 0,
+          sell_price_inc_tax: line.unit_price_inc_tax ?? cached?.sell_price_inc_tax ?? 0,
+          tax_id: line.tax_id ?? cached?.tax_id ?? '',
+          enable_stock: line.enable_stock ?? cached?.enable_stock ?? 0,
+          type: line.product_type || cached?.type || 'single'
+        };
+        tbody.insertAdjacentHTML('beforeend', buildOfflineRow(merged, rowIndex));
+        const row = tbody.querySelector('tr.product_row:last-child');
+        if (row) {
+          const qtyInput = row.querySelector('.pos_quantity');
+          if (qtyInput && line.quantity != null) qtyInput.value = line.quantity;
+          const discountInput = row.querySelector('.row_discount_amount');
+          if (discountInput && line.line_discount_amount != null) discountInput.value = line.line_discount_amount;
+          const discountType = row.querySelector('[name$="[line_discount_type]"]');
+          if (discountType && line.line_discount_type) discountType.value = line.line_discount_type;
+          const unitPrice = row.querySelector('.pos_unit_price');
+          if (unitPrice && line.unit_price != null) unitPrice.value = line.unit_price;
+          const unitPriceInc = row.querySelector('.pos_unit_price_inc_tax');
+          if (unitPriceInc && line.unit_price_inc_tax != null) unitPriceInc.value = line.unit_price_inc_tax;
+        }
+        rowIndex++;
+      }
+      const rowCount = document.getElementById('product_row_count');
+      if (rowCount) rowCount.value = String(rowIndex);
+    }
+
+    const scalarFields = [
+      'discount_amount', 'discount_type', 'tax_rate_id', 'shipping_charges',
+      'shipping_details', 'shipping_address', 'shipping_status', 'delivered_to',
+      'sale_note', 'staff_note', 'rp_redeemed', 'rp_redeemed_amount'
+    ];
+    scalarFields.forEach(function (fieldName) {
+      if (payload[fieldName] == null) return;
+      const field = form.elements.namedItem(fieldName);
+      if (field && typeof field.value !== 'undefined') {
+        field.value = payload[fieldName];
+        if (window.jQuery && field.classList?.contains('select2')) {
+          window.jQuery(field).trigger('change');
+        }
+      }
+    });
+
+    const payments = Array.isArray(payload.payment) ? payload.payment : Object.values(payload.payment || {});
+    if (payments.length && payments[0]) {
+      const firstRow = document.querySelector('#payment_rows_div .payment_row');
+      if (firstRow) {
+        const amountInput = firstRow.querySelector('.payment-amount');
+        if (amountInput && payments[0].amount != null) amountInput.value = payments[0].amount;
+        const methodSelect = firstRow.querySelector('.payment_types_dropdown');
+        if (methodSelect && payments[0].method) {
+          methodSelect.value = payments[0].method;
+          if (window.jQuery) window.jQuery(methodSelect).trigger('change');
+        }
+      }
+    }
+
+    form.dataset.offlineSaleMutationId = transaction.id;
+    if (typeof window.pos_sync_empty_state === 'function') window.pos_sync_empty_state();
+    if (typeof window.pos_total_row === 'function') window.pos_total_row();
+    if (window.toastr) {
+      toastr.info('Offline sale loaded into POS. Review the items and save manually.');
+    }
   }
 
   async function queueOfflineContact(form, requestPath, mutationId) {
@@ -2066,6 +2972,155 @@ const PRODUCT_STORE = 'offline_products';
     }
   }
 
+  function parsePosNumber(value) {
+    if (value == null || value === '') return 0;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+    if (typeof window.__num_uf === 'function') {
+      const parsed = window.__num_uf(String(value).trim());
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+    const cleaned = String(value).replace(/,/g, '').trim();
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  async function queueOfflineProduct(productForm) {
+    const productData = formToObject(productForm);
+    delete productData._token;
+
+    const formData = new FormData(productForm);
+    const locations = formData.getAll('product_locations[]').filter(Boolean);
+    if (locations.length) {
+      productData.product_locations = locations;
+    } else {
+      delete productData.product_locations;
+    }
+    const subUnits = formData.getAll('sub_unit_ids[]').filter(Boolean);
+    if (subUnits.length) {
+      productData.sub_unit_ids = subUnits;
+    } else {
+      delete productData.sub_unit_ids;
+    }
+
+    productData.type = productData.type || 'single';
+    productData.business_id = document.body.dataset.businessId || null;
+    productData.created_by = document.body.dataset.userId || null;
+    productData.enable_stock = productForm.querySelector('input[name="enable_stock"]')?.checked ? '1' : '0';
+    productData.enable_sr_no = productForm.querySelector('input[name="enable_sr_no"]')?.checked ? '1' : '0';
+    if (!productForm.querySelector('input[name="not_for_selling"]')?.checked) {
+      delete productData.not_for_selling;
+    }
+
+    const name = String(productData.name || '').trim();
+    if (!name) {
+      throw new Error('Product name is required.');
+    }
+    productData.name = name;
+
+    const localProductId = 'local-product-' + uuid();
+    const localVariationId = 'local-variation-' + uuid();
+    const mutationId = uuid();
+
+    const taxSelect = productForm.querySelector('select[name="tax"]');
+    const selectedTaxOption = taxSelect && taxSelect.selectedIndex >= 0 ? taxSelect.options[taxSelect.selectedIndex] : null;
+    const taxPercent = parsePosNumber(selectedTaxOption?.dataset?.rate || 0);
+
+    const unitSelect = productForm.querySelector('select[name="unit_id"]');
+    const selectedUnitOption = unitSelect && unitSelect.selectedIndex >= 0 ? unitSelect.options[unitSelect.selectedIndex] : null;
+    const unitLabel = selectedUnitOption && selectedUnitOption.value ? selectedUnitOption.textContent.trim() : '';
+
+    let sellPriceExc = parsePosNumber(productData.single_dsp);
+    let sellPriceInc = parsePosNumber(productData.single_dsp_inc_tax);
+    if (sellPriceInc <= 0 && sellPriceExc > 0) {
+      sellPriceInc = sellPriceExc + (sellPriceExc * taxPercent / 100);
+    } else if (sellPriceExc <= 0 && sellPriceInc > 0) {
+      sellPriceExc = taxPercent > 0 ? sellPriceInc / (1 + taxPercent / 100) : sellPriceInc;
+    }
+
+    const currentLocationId = document.getElementById('location_id')?.value || '';
+    const openingStockEntry = productData.opening_stock && currentLocationId
+      ? productData.opening_stock[currentLocationId]
+      : null;
+    const openingQty = openingStockEntry ? parsePosNumber(openingStockEntry.quantity) : 0;
+
+    const cachedProduct = {
+      id: localVariationId,
+      product_id: localProductId,
+      variation_id: localVariationId,
+      name: name,
+      product_name: name,
+      text: name + (productData.sku ? ' (' + productData.sku + ')' : ''),
+      sku: String(productData.sku || '').trim(),
+      sub_sku: String(productData.sku || '').trim(),
+      variation: '',
+      type: productData.type,
+      category_id: productData.category_id || null,
+      sub_category_id: productData.sub_category_id || null,
+      brand_id: productData.brand_id || null,
+      unit_id: productData.unit_id || '',
+      unit: unitLabel,
+      tax_id: productData.tax || '',
+      tax_percent: taxPercent,
+      enable_stock: productData.enable_stock === '1' ? 1 : 0,
+      enable_sr_no: productData.enable_sr_no === '1' ? 1 : 0,
+      has_modifiers: 0,
+      qty_available: productData.enable_stock === '1' ? openingQty : 0,
+      server_qty_available: productData.enable_stock === '1' ? openingQty : 0,
+      sell_price: sellPriceExc,
+      sell_price_exc_tax: sellPriceExc,
+      default_sell_price: sellPriceExc,
+      unit_price: sellPriceExc,
+      sell_price_inc_tax: sellPriceInc,
+      unit_price_inc_tax: sellPriceInc,
+      pending_sync_id: mutationId,
+      updated_at: new Date().toISOString()
+    };
+
+    const offlineProduct = {
+      id: mutationId,
+      local_product_id: localProductId,
+      local_variation_id: localVariationId,
+      product: productData,
+      status: 'pending',
+      retryable: false,
+      sync_attempts: 0,
+      last_sync_error: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+
+    await putRecord('products', cachedProduct);
+    await putRecord(PRODUCT_STORE, offlineProduct);
+
+    return {
+      success: 1,
+      offline: true,
+      msg: 'Product saved offline. It will sync when the connection returns.',
+      product: { ...cachedProduct, id: localProductId },
+      variation: { ...cachedProduct, id: localVariationId, product_id: localProductId },
+      locations: locations
+    };
+  }
+
+  async function cacheProductCreateForm() {
+    if (isOffline() || !('fetch' in window) || !document.querySelector('.pos_add_quick_product')) return;
+    try {
+      const response = await fetch('/products/quick_add?product_for=pos', {
+        headers: { 'Accept': 'text/html', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin'
+      });
+      if (response.ok) {
+        await putRecord('sync_metadata', {
+          key: 'offline_product_create_form',
+          value: await response.text(),
+          updated_at: new Date().toISOString()
+        });
+      }
+    } catch (error) {
+      console.warn('Offline POS: Could not cache product form', error);
+    }
+  }
+
   function buildOfflineEditForm(template, customer) {
     if (!template || !customer) return null;
     const parsed = new DOMParser().parseFromString(template, 'text/html');
@@ -2174,6 +3229,21 @@ const PRODUCT_STORE = 'offline_products';
       const requestType = requestUrl.searchParams.get('type') || requestData.type;
 
       if (options && typeof options === 'object' && !isOffline() && method === 'GET'
+        && requestPath.endsWith('/products/quick_add')) {
+        const originalSuccess = options.success;
+        options.success = function (html) {
+          if (typeof html === 'string' && html.includes('quick_add_product_form')) {
+            putRecord('sync_metadata', {
+              key: 'offline_product_create_form',
+              value: html,
+              updated_at: new Date().toISOString()
+            }).catch(console.error);
+          }
+          if (typeof originalSuccess === 'function') originalSuccess.apply(this, arguments);
+        };
+      }
+
+      if (options && typeof options === 'object' && !isOffline() && method === 'GET'
         && requestPath === '/contacts' && requestType === 'customer') {
         const originalSuccess = options.success;
         options.success = function (result) {
@@ -2182,9 +3252,83 @@ const PRODUCT_STORE = 'offline_products';
         };
       }
 
+      if (options && typeof options === 'object' && !isOffline() && method === 'POST') {
+        const manualContactForm = Array.from(document.querySelectorAll('form#quick_add_contact, form#contact_add_form, form#contact_edit_form'))
+          .find(function (candidate) {
+            return candidate.dataset.offlineContactMutationId
+              && new URL(candidate.action, window.location.href).pathname === requestPath;
+          });
+        if (manualContactForm) {
+          const mutationId = manualContactForm.dataset.offlineContactMutationId;
+          const originalSuccess = options.success;
+          options.success = function (result) {
+            if (result?.success) {
+              const contactId = result.data?.id || result.contact_id;
+              if (contactId) {
+                getRecord('offline_contacts', mutationId).then(function (mutation) {
+                  if (!mutation) return;
+                  return reconcileSyncedContact(mutation, { contact_id: contactId, data: result.data });
+                }).then(function () {
+                  delete manualContactForm.dataset.offlineContactMutationId;
+                  delete manualContactForm.dataset.offlineMutationId;
+                  updateBanner();
+                  syncPending();
+                }).catch(console.error);
+              }
+            }
+            if (typeof originalSuccess === 'function') originalSuccess.apply(this, arguments);
+          };
+        }
+
+        const manualProductForm = document.getElementById('quick_add_product_form');
+        if (manualProductForm && manualProductForm.dataset.offlineProductMutationId && requestPath.endsWith('/products/save_quick_product')) {
+          const mutationId = manualProductForm.dataset.offlineProductMutationId;
+          const originalSuccess = options.success;
+          const originalError = options.error;
+          options.success = function (result) {
+            if (result?.success && result.product?.id && result.variation?.id) {
+              getRecord(PRODUCT_STORE, mutationId).then(function (mutation) {
+                if (!mutation) return;
+                return reconcileSyncedProduct(mutation, result);
+              }).then(function () {
+                delete manualProductForm.dataset.offlineProductMutationId;
+                updateBanner();
+                syncPending();
+              }).catch(console.error);
+            } else {
+              const submitButton = manualProductForm.querySelector('button[type="submit"]');
+              if (submitButton) submitButton.disabled = false;
+            }
+            if (typeof originalSuccess === 'function') originalSuccess.apply(this, arguments);
+          };
+          options.error = function (xhr) {
+            const submitButton = manualProductForm.querySelector('button[type="submit"]');
+            if (submitButton) submitButton.disabled = false;
+            const message = xhr?.responseJSON?.msg || xhr?.responseJSON?.message || 'Could not save product. Check the fields and try again.';
+            if (window.toastr) toastr.error(message);
+            if (typeof originalError === 'function') originalError.apply(this, arguments);
+          };
+        }
+
+        if (form && form.dataset.offlineSaleMutationId && requestPath === formPath) {
+          const saleId = form.dataset.offlineSaleMutationId;
+          const originalSuccess = options.success;
+          options.success = function (result) {
+            if (result?.success == 1) {
+              markSynced(saleId, result).then(function () {
+                delete form.dataset.offlineSaleMutationId;
+                updateBanner();
+              }).catch(console.error);
+            }
+            if (typeof originalSuccess === 'function') originalSuccess.apply(this, arguments);
+          };
+        }
+      }
+
       const correctionForm = Array.from(document.querySelectorAll('form#quick_add_contact, form#contact_add_form, form#contact_edit_form'))
         .find(function (candidate) {
           return candidate.dataset.offlineMutationId
+            && !candidate.dataset.offlineContactMutationId
             && new URL(candidate.action, window.location.href).pathname === requestPath;
         });
       if (options && typeof options === 'object' && method === 'POST' && correctionForm) {
@@ -2253,6 +3397,36 @@ const PRODUCT_STORE = 'offline_products';
           return promise;
         }
 
+        if (method === 'GET' && requestPath.endsWith('/products/quick_add')) {
+          const deferred = $.Deferred();
+          getRecord('sync_metadata', 'offline_product_create_form').then(function (cached) {
+            if (cached?.value) {
+              let html = cached.value;
+              const requestedName = requestUrl.searchParams.get('product_name');
+              if (requestedName) {
+                const parsed = new DOMParser().parseFromString(html, 'text/html');
+                const nameInput = parsed.querySelector('#quick_add_product_form input[name="name"]');
+                if (nameInput) nameInput.setAttribute('value', requestedName);
+                html = parsed.body.innerHTML;
+              }
+              if (typeof options.success === 'function') options.success(html, 'success', null);
+              if (typeof options.complete === 'function') options.complete(null, 'success');
+              deferred.resolve(html);
+            } else {
+              const error = new Error('Open the product form once while online before using it offline.');
+              if (window.toastr) toastr.warning(error.message);
+              if (typeof options.error === 'function') options.error(null, 'error', error.message);
+              deferred.reject(error);
+            }
+          }).catch(function (error) {
+            if (typeof options.error === 'function') options.error(null, 'error', error.message);
+            deferred.reject(error);
+          });
+          const promise = deferred.promise();
+          promise.abort = function () {};
+          return promise;
+        }
+
         const editMatch = requestPath.match(/^\/contacts\/([^/]+)\/edit$/);
         if (method === 'GET' && editMatch) {
           const rawContactId = decodeURIComponent(editMatch[1]);
@@ -2308,6 +3482,72 @@ const PRODUCT_STORE = 'offline_products';
           if (typeof options.complete === 'function') options.complete(null, 'success');
           deferred.resolve(result);
           return deferred.promise();
+        }
+
+        if ((method === 'POST' && requestPath.endsWith('/products/get_sub_categories'))
+          || (method === 'GET' && requestPath.endsWith('/products/get_sub_units'))) {
+          const deferred = $.Deferred();
+          if (typeof options.success === 'function') options.success('', 'success', null);
+          if (typeof options.complete === 'function') options.complete(null, 'success');
+          deferred.resolve('');
+          const promise = deferred.promise();
+          promise.abort = function () {};
+          return promise;
+        }
+
+        if (method === 'POST' && requestPath.endsWith('/products/check_product_sku')) {
+          const values = typeof options.data === 'string'
+            ? Object.fromEntries(new URLSearchParams(options.data).entries())
+            : (options.data || {});
+          const sku = String(values.sku || '').trim().toLowerCase();
+          const deferred = $.Deferred();
+          if (!sku) {
+            if (typeof options.success === 'function') options.success('true', 'success', null);
+            if (typeof options.complete === 'function') options.complete(null, 'success');
+            deferred.resolve('true');
+            return deferred.promise();
+          }
+          Promise.all([getAllRecords('products'), getAllRecords(PRODUCT_STORE)]).then(function (results) {
+            const products = results[0];
+            const pendingProducts = results[1];
+            const excludeProductId = String(values.product_id || '');
+            const duplicate = products.some(function (product) {
+              if (excludeProductId && String(product.product_id || '') === excludeProductId) return false;
+              return String(product.sku || '').trim().toLowerCase() === sku
+                || String(product.sub_sku || '').trim().toLowerCase() === sku;
+            }) || pendingProducts.some(function (mutation) {
+              return String(mutation.product?.sku || '').trim().toLowerCase() === sku;
+            });
+            const result = duplicate ? 'false' : 'true';
+            if (typeof options.success === 'function') options.success(result, 'success', null);
+            if (typeof options.complete === 'function') options.complete(null, 'success');
+            deferred.resolve(result);
+          }).catch(function () {
+            if (typeof options.success === 'function') options.success('true', 'success', null);
+            if (typeof options.complete === 'function') options.complete(null, 'success');
+            deferred.resolve('true');
+          });
+          return deferred.promise();
+        }
+
+        if (method === 'POST' && requestPath.endsWith('/products/save_quick_product')) {
+          const productForm = document.getElementById('quick_add_product_form');
+          if (productForm) {
+            const deferred = $.Deferred();
+            queueOfflineProduct(productForm).then(function (result) {
+              if (typeof options.success === 'function') options.success(result, 'success', null);
+              if (typeof options.complete === 'function') options.complete(null, 'success');
+              deferred.resolve(result);
+            }).catch(function (error) {
+              const submitButton = productForm.querySelector('button[type="submit"]');
+              if (submitButton) submitButton.disabled = false;
+              if (window.toastr) toastr.error(error?.message || 'Could not save product offline.');
+              if (typeof options.error === 'function') options.error(null, 'error', error.message);
+              if (typeof options.complete === 'function') options.complete(null, 'error');
+              deferred.reject(error);
+            });
+            return deferred.promise();
+          }
         }
 
         if (method === 'POST' && (requestPath === '/contacts' || /^\/contacts\/[^/]+$/.test(requestPath))) {
@@ -2636,111 +3876,6 @@ const PRODUCT_STORE = 'offline_products';
     updateEditButton();
   }
 
-  function attachQuickAddFormHook(form) {
-    if (form.dataset.offlineHooked === '1') return;
-    form.dataset.offlineHooked = '1';
-
-    form.addEventListener('submit', async function (event) {
-      if (!isOffline()) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-
-      const formData = new FormData(form);
-      const productData = {};
-      for (const [key, value] of formData.entries()) {
-        setNested(productData, key, value);
-      }
-
-      productData.business_id = document.body.dataset.businessId || null;
-      productData.created_by = document.body.dataset.userId || null;
-      productData.type = productData.type || 'single';
-
-      const localProductId = 'local-product-' + uuid();
-      const localVariationId = 'local-variation-' + uuid();
-
-      const offlineProduct = {
-        id: localProductId,
-        local_product_id: localProductId,
-        local_variation_id: localVariationId,
-        product: productData,
-        status: 'pending',
-        sync_attempts: 0,
-        last_sync_error: null,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      };
-
-      await putRecord(PRODUCT_STORE, offlineProduct);
-
-      const tempProduct = {
-        product_id: localProductId,
-        variation_id: localVariationId,
-        id: localVariationId,
-        name: productData.name,
-        product_name: productData.name,
-        sku: productData.sku || '',
-        sub_sku: '',
-        sell_price: Number(productData.single_dsp || productData.single_dpp || 0),
-        sell_price_inc_tax: Number(productData.single_dsp_inc_tax || productData.single_dpp_inc_tax || 0),
-        default_sell_price: Number(productData.single_dsp || productData.single_dpp || 0),
-        unit_price: Number(productData.single_dsp || productData.single_dpp || 0),
-        unit_price_inc_tax: Number(productData.single_dsp_inc_tax || productData.single_dpp_inc_tax || 0),
-        enable_stock: productData.enable_stock == 1 ? 1 : 0,
-        tax_id: productData.tax || '',
-        tax_percent: 0,
-        unit: '',
-        type: productData.type || 'single',
-        has_modifiers: 0,
-        enable_sr_no: productData.enable_sr_no == 1 ? 1 : 0,
-        qty_available: 0
-      };
-
-      const rowCount = parseInt(document.getElementById('product_row_count')?.value || '0', 10);
-      const html = buildOfflineRow(tempProduct, rowCount);
-
-      if (typeof pos_insert_product_row === 'function') {
-        pos_insert_product_row({ success: true, html_content: html, enable_sr_no: '0' });
-      } else {
-        document.querySelector('#pos_table tbody')?.insertAdjacentHTML('beforeend', html);
-      }
-
-      const insertedRow = document.querySelector('#pos_table tbody tr.product_row:last-child');
-      if (insertedRow) {
-        insertedRow.dataset.localProductId = localProductId;
-        insertedRow.dataset.localVariationId = localVariationId;
-      }
-
-      await saveOfflineCartSnapshot();
-
-      const modal = document.querySelector('.quick_add_product_modal');
-      if (modal && window.jQuery) {
-        window.jQuery(modal).modal('hide');
-      }
-      if (window.toastr) toastr.success('Product added offline. Will sync when online.');
-      else alert('Product added offline. Will sync when online.');
-    }, true);
-  }
-
-  function initOfflineProductHooks() {
-    const quickAddForm = document.getElementById('quick_add_product_form');
-    if (quickAddForm) attachQuickAddFormHook(quickAddForm);
-
-    const observer = new MutationObserver(function (mutations) {
-      mutations.forEach(function (mutation) {
-        mutation.addedNodes.forEach(function (node) {
-          if (node.nodeType === 1) {
-            if (node.id === 'quick_add_product_form') {
-              attachQuickAddFormHook(node);
-            }
-            const form = node.querySelector?.('#quick_add_product_form');
-            if (form) attachQuickAddFormHook(form);
-          }
-        });
-      });
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-  }
-
   function init() {
     ensureBanner();
     ensureSyncModal();
@@ -2749,9 +3884,9 @@ const PRODUCT_STORE = 'offline_products';
 
     preloadReferenceData().catch(console.error);
     cacheCustomerCreateForm().catch(console.error);
+    cacheProductCreateForm().catch(console.error);
     initOfflineCartHooks();
     initOfflineContactHooks();
-    initOfflineProductHooks();
     restoreOfflineCart().catch(console.error);
 
     let snapshotTimer = null;
