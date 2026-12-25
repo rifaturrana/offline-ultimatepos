@@ -200,6 +200,101 @@ const PRODUCT_STORE = 'offline_products';
     });
   }
 
+  let cachedDefaultPaymentAccounts = null;
+
+  function parseDefaultPaymentAccounts(raw) {
+    if (!raw) return null;
+    if (typeof raw === 'object') return raw;
+    if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch (e) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function getDefaultPaymentAccounts() {
+    if (window.jQuery) {
+      const $ = window.jQuery;
+      const selectLoc = $('select#select_location_id');
+      if (selectLoc.length) {
+        const fromSelect = parseDefaultPaymentAccounts(selectLoc.find(':selected').data('default_payment_accounts'))
+          || parseDefaultPaymentAccounts(selectLoc.find(':selected').attr('data-default_payment_accounts'));
+        if (fromSelect) return fromSelect;
+      }
+      const locInput = $('#location_id');
+      if (locInput.length) {
+        const fromInput = parseDefaultPaymentAccounts(locInput.data('default_payment_accounts'))
+          || parseDefaultPaymentAccounts(locInput.attr('data-default_payment_accounts'));
+        if (fromInput) return fromInput;
+      }
+    }
+    const locEl = document.getElementById('location_id');
+    const fromAttr = parseDefaultPaymentAccounts(locEl?.getAttribute('data-default_payment_accounts'));
+    if (fromAttr) return fromAttr;
+    return cachedDefaultPaymentAccounts;
+  }
+
+  function syncPaymentAccountForMethod(methodSelect, onlyIfEmpty) {
+    if (!methodSelect) return;
+    const paymentType = String(methodSelect.value || '').trim();
+    if (!paymentType || paymentType === 'advance') return;
+
+    const paymentRow = methodSelect.closest('.payment_row');
+    if (!paymentRow) return;
+
+    const accountDropdown = methodSelect.id === 'change_return_method'
+      ? document.getElementById('change_return_account')
+      : (paymentRow.querySelector('select.account-dropdown')
+        || paymentRow.querySelector('select[name$="[account_id]"]'));
+    if (!accountDropdown) return;
+
+    if (onlyIfEmpty && String(accountDropdown.value || '').trim() !== '') return;
+
+    const defaultAccounts = getDefaultPaymentAccounts();
+    if (!defaultAccounts) return;
+
+    const methodConfig = defaultAccounts[paymentType];
+    const targetAccount = methodConfig && methodConfig.account != null
+      ? String(methodConfig.account)
+      : '';
+
+    if (targetAccount !== '' && !Array.from(accountDropdown.options).some(function (opt) { return String(opt.value) === targetAccount; })) {
+      return;
+    }
+
+    if (String(accountDropdown.value || '') !== targetAccount) {
+      accountDropdown.value = targetAccount;
+      if (window.jQuery) {
+        window.jQuery(accountDropdown).val(targetAccount).trigger('change');
+      } else {
+        accountDropdown.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+  }
+
+  async function loadCachedPaymentAccounts() {
+    try {
+      const settings = (await getAllRecords('business_settings'))[0];
+      const parsed = parseDefaultPaymentAccounts(settings?.location?.default_payment_accounts);
+      if (parsed) {
+        cachedDefaultPaymentAccounts = parsed;
+        const locEl = document.getElementById('location_id');
+        if (locEl && !locEl.getAttribute('data-default_payment_accounts')) {
+          locEl.setAttribute('data-default_payment_accounts', JSON.stringify(parsed));
+        }
+        if (window.jQuery && locEl && !parseDefaultPaymentAccounts(window.jQuery(locEl).data('default_payment_accounts'))) {
+          window.jQuery(locEl).data('default_payment_accounts', parsed);
+        }
+      }
+    } catch (error) {
+      console.warn('Offline POS: Could not load cached payment accounts', error);
+    }
+  }
+
   async function preloadReferenceData() {
     if (isOffline()) return;
     const locationId = document.getElementById('location_id')?.value || null;
@@ -227,6 +322,11 @@ const PRODUCT_STORE = 'offline_products';
         payment_types: snapshot.payment_types,
         updated_at: updatedAt
       });
+
+      const parsedDefaultAccounts = parseDefaultPaymentAccounts(snapshot.location?.default_payment_accounts);
+      if (parsedDefaultAccounts) {
+        cachedDefaultPaymentAccounts = parsedDefaultAccounts;
+      }
 
       for (const product of snapshot.products || []) {
         await putRecord('products', {
@@ -2155,7 +2255,7 @@ const PRODUCT_STORE = 'offline_products';
     const customerName = customer?.name || customer?.supplier_business_name || 'Walk-in Customer';
     const customerMobile = customer?.mobile || '';
 
-    return '<!doctype html><html><head><meta charset="utf-8"><title>Offline Invoice ' + escapeHtml(transaction.id) + '</title><style>@media print{body{margin:0}.offline-actions{display:none}}body{font-family:Arial,sans-serif;color:#111;max-width:420px;margin:0 auto;padding:18px}.header{text-align:center;border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:12px}.header h1{font-size:18px;margin:0 0 4px}.header p{margin:2px 0;font-size:12px}.meta{display:flex;justify-content:space-between;gap:12px;font-size:12px}.meta div{width:50%}table{width:100%;border-collapse:collapse;font-size:12px;margin-top:12px}th{border-bottom:1px solid #333;padding:6px 4px;text-align:left}td{border-bottom:1px dotted #bbb;padding:6px 4px}tfoot td{border:0}.totals td:first-child{text-align:right}.status{margin-top:14px;border:1px dashed #333;padding:8px;text-align:center;font-weight:bold}.offline-actions{text-align:center;margin:14px 0}</style></head><body><div class="offline-actions"><button onclick="window.print()">Print Invoice</button></div><div class="header"><h1>' + escapeHtml(businessName) + '</h1>' + (locationName ? '<p>' + escapeHtml(locationName) + '</p>' : '') + (locationAddress ? '<p>' + escapeHtml(locationAddress) + '</p>' : '') + '</div><div class="meta"><div><strong>Customer</strong><br>' + escapeHtml(customerName) + (customerMobile ? '<br>' + escapeHtml(customerMobile) : '') + '</div><div><strong>Offline Invoice</strong><br>' + escapeHtml(transaction.created_at) + '<br>ID: ' + escapeHtml(transaction.id) + '</div></div><table><thead><tr><th>Item</th><th>Qty</th><th align="right">Price</th><th align="right">Amount</th></tr></thead><tbody>' + rows + '</tbody></table><table class="totals"><tbody><tr><td>Subtotal / Total</td><td align="right"><strong>' + formatAmount(invoiceTotal) + '</strong></td></tr></tbody></table><table><tbody>' + paymentRows + '<tr><td>Change</td><td align="right">' + formatAmount(changeReturn) + '</td></tr><tr><td>Balance due</td><td align="right"><strong>' + formatAmount(balanceDue) + '</strong></td></tr></tbody></table><div class="status">OFFLINE - NOT YET SYNCHRONIZED</div><p style="text-align:center;font-size:11px">Keep this invoice and client ID until synchronization completes.</p></body></html>';
+    return '<!doctype html><html><head><meta charset="utf-8"><title>Offline Invoice ' + escapeHtml(transaction.id) + '</title><style>@page{margin:10mm;}*{box-sizing:border-box}html,body{width:100%;margin:0;padding:0;font-family:Arial,sans-serif;color:#111}body{padding:16px 20px}.header{text-align:center;border-bottom:2px solid #111;padding-bottom:10px;margin-bottom:12px}.header h1{font-size:20px;margin:0 0 4px}.header p{margin:2px 0;font-size:12px}.meta{display:flex;justify-content:space-between;gap:12px;font-size:12px}.meta div{width:50%}table{width:100%;border-collapse:collapse;font-size:12px;margin-top:12px}th{border-bottom:1px solid #333;padding:6px 4px;text-align:left}td{border-bottom:1px dotted #bbb;padding:6px 4px}tfoot td{border:0}.totals{width:100%;max-width:340px;margin-left:auto}.totals td:first-child{text-align:right}.status{margin-top:14px;border:1px dashed #333;padding:8px;text-align:center;font-weight:bold}.offline-actions{text-align:center;margin:14px 0}@media print{html,body{width:100%!important;max-width:100%!important;margin:0!important;padding:0!important}.offline-actions{display:none}}</style></head><body><div class="offline-actions"><button onclick="window.print()">Print Invoice</button></div><div class="header"><h1>' + escapeHtml(businessName) + '</h1>' + (locationName ? '<p>' + escapeHtml(locationName) + '</p>' : '') + (locationAddress ? '<p>' + escapeHtml(locationAddress) + '</p>' : '') + '</div><div class="meta"><div><strong>Customer</strong><br>' + escapeHtml(customerName) + (customerMobile ? '<br>' + escapeHtml(customerMobile) : '') + '</div><div><strong>Offline Invoice</strong><br>' + escapeHtml(transaction.created_at) + '<br>ID: ' + escapeHtml(transaction.id) + '</div></div><table><thead><tr><th>Item</th><th>Qty</th><th align="right">Price</th><th align="right">Amount</th></tr></thead><tbody>' + rows + '</tbody></table><table class="totals"><tbody><tr><td>Subtotal / Total</td><td align="right"><strong>' + formatAmount(invoiceTotal) + '</strong></td></tr></tbody></table><table><tbody>' + paymentRows + '<tr><td>Change</td><td align="right">' + formatAmount(changeReturn) + '</td></tr><tr><td>Balance due</td><td align="right"><strong>' + formatAmount(balanceDue) + '</strong></td></tr></tbody></table><div class="status">OFFLINE - NOT YET SYNCHRONIZED</div><p style="text-align:center;font-size:11px">Keep this invoice and client ID until synchronization completes.</p></body></html>';
   }
 
   async function buildConfiguredOfflineReceipt(transaction) {
@@ -2200,7 +2300,13 @@ const PRODUCT_STORE = 'offline_products';
       return sum + numberValue(line.item_tax);
     }, 0);
     const compact = layout.design === 'slim' || layout.design === 'slim2';
-    const width = layout.design === 'slim2' ? '260px' : layout.design === 'slim' ? '340px' : '760px';
+    const width = layout.design === 'slim2' ? '260px' : layout.design === 'slim' ? '340px' : '100%';
+    const bodyBoxCss = compact
+      ? 'max-width:' + width + ';margin:0 auto;padding:10px;'
+      : 'width:100%;max-width:100%;margin:0;padding:18px 24px;';
+    const printBoxCss = compact
+      ? 'html,body{margin:0 auto;padding:6px;max-width:' + width + ';}'
+      : 'html,body{width:100%!important;max-width:100%!important;margin:0!important;padding:0!important;}';
     const accent = /^#[0-9a-f]{3,8}$/i.test(layout.highlight_color || '') ? layout.highlight_color : '#222';
     const addressParts = [
       show('show_landmark', true) ? location.landmark : '',
@@ -2248,8 +2354,9 @@ const PRODUCT_STORE = 'offline_products';
     const paymentSection = '<section class="payments"><h2>Payments</h2><table><tbody>' + (paymentRows || '<tr><td>Payment</td><td class="number">' + formatAmount(0) + '</td></tr>') + '</tbody></table></section>';
 
     return '<!doctype html><html><head><meta charset="utf-8"><title>' + escapeHtml(heading) + '</title><style>'
-      + 'body{font-family:Arial,sans-serif;color:#111;max-width:' + width + ';margin:0 auto;padding:18px;font-size:' + (compact ? '12px' : '14px') + '}'
-      + '.receipt-header{text-align:center;border-bottom:2px solid ' + accent + ';padding-bottom:12px;margin-bottom:14px}.receipt-header h1{font-size:20px;margin:6px 0}.receipt-logo{max-width:180px;max-height:80px;object-fit:contain}.receipt-meta{display:flex;justify-content:space-between;gap:16px;margin:14px 0}.receipt-meta section{flex:1}h2{font-size:14px;margin:16px 0 6px;border-bottom:1px solid #bbb;padding-bottom:4px}table{width:100%;border-collapse:collapse;margin:8px 0}th,td{padding:6px 4px;border-bottom:1px solid #ddd;text-align:left}.number{text-align:right;white-space:nowrap}.totals{max-width:360px;margin-left:auto}.footer{border-top:1px solid #aaa;margin-top:18px;padding-top:10px;text-align:center}.offline-actions{display:none}@media print{body{margin:0;padding:8px}}'
+      + '@page{margin:' + (compact ? '4mm' : '10mm') + ';}*{box-sizing:border-box}html{width:100%;margin:0;padding:0}'
+      + 'body{font-family:Arial,sans-serif;color:#111;' + bodyBoxCss + 'font-size:' + (compact ? '12px' : '14px') + '}'
+      + '.receipt-header{text-align:center;border-bottom:2px solid ' + accent + ';padding-bottom:12px;margin-bottom:14px}.receipt-header h1{font-size:20px;margin:6px 0}.receipt-logo{max-width:180px;max-height:80px;object-fit:contain}.receipt-meta{display:flex;justify-content:space-between;gap:16px;margin:14px 0}.receipt-meta section{flex:1}h2{font-size:14px;margin:16px 0 6px;border-bottom:1px solid #bbb;padding-bottom:4px}table{width:100%;border-collapse:collapse;margin:8px 0}th,td{padding:7px 6px;border-bottom:1px solid #ddd;text-align:left}.number{text-align:right;white-space:nowrap}.totals{width:100%;max-width:340px;margin-left:auto}.footer{border-top:1px solid #aaa;margin-top:18px;padding-top:10px;text-align:center}.offline-actions{display:none}@media print{' + printBoxCss + '}'
       + '</style></head><body><header class="receipt-header">' + logoOrHeading + locationName
       + (addressParts.length ? '<div>' + escapeHtml(addressParts.join(', ')) + '</div>' : '') + contactDetails
       + (layout.header_text ? '<div>' + escapeHtml(layout.header_text) + '</div>' : '')
@@ -2273,9 +2380,23 @@ const PRODUCT_STORE = 'offline_products';
     const base = parsed.createElement('base');
     base.href = document.baseURI;
     parsed.head.prepend(base);
-    document.querySelectorAll('link[rel="stylesheet"], style').forEach(function (asset) {
-      parsed.head.appendChild(asset.cloneNode(true));
-    });
+
+    const isStandaloneOffline = Boolean(
+      parsed.querySelector('.receipt-header') || parsed.querySelector('.offline-actions')
+    );
+    if (!isStandaloneOffline) {
+      document.querySelectorAll('link[rel="stylesheet"], style').forEach(function (asset) {
+        parsed.head.appendChild(asset.cloneNode(true));
+      });
+    } else {
+      const isThermal = /body\{[^}]*max-width:\s*(260|340)px/.test(html);
+      const fixStyle = parsed.createElement('style');
+      fixStyle.textContent = isThermal
+        ? '@page{margin:4mm;}html,body{margin:0 auto!important;}'
+        : '@page{margin:10mm;}*{box-sizing:border-box}html,body{width:100%!important;max-width:100%!important;margin:0!important;padding:0!important;}body{padding:12px!important;}table{width:100%!important;}.totals{width:100%!important;max-width:340px!important;margin-left:auto!important;}';
+      parsed.head.appendChild(fixStyle);
+    }
+
     const printScript = parsed.createElement('script');
     printScript.textContent = 'window.addEventListener("afterprint",function(){window.frameElement.remove()});window.onload=function(){window.focus();window.print()}';
     parsed.body.appendChild(printScript);
@@ -3026,6 +3147,13 @@ const PRODUCT_STORE = 'offline_products';
           methodSelect.value = payments[0].method;
           if (window.jQuery) window.jQuery(methodSelect).trigger('change');
         }
+        const accountSelect = firstRow.querySelector('select.account-dropdown, select[name$="[account_id]"]');
+        if (accountSelect && payments[0].account_id != null && payments[0].account_id !== '') {
+          accountSelect.value = String(payments[0].account_id);
+          if (window.jQuery) window.jQuery(accountSelect).val(String(payments[0].account_id)).trigger('change');
+        } else if (methodSelect) {
+          syncPaymentAccountForMethod(methodSelect, false);
+        }
       }
     }
 
@@ -3405,6 +3533,19 @@ const PRODUCT_STORE = 'offline_products';
 
     const $ = window.jQuery;
     const originalAjax = $.ajax;
+    loadCachedPaymentAccounts().catch(console.error);
+
+    $(document).on('change', '.payment_types_dropdown', function () {
+      if (!isOffline()) return;
+      syncPaymentAccountForMethod(this, false);
+    });
+    $(document).on('shown.bs.modal', '#modal_payment', function () {
+      if (!isOffline()) return;
+      this.querySelectorAll('.payment_types_dropdown').forEach(function (select) {
+        syncPaymentAccountForMethod(select, true);
+      });
+    });
+
     $(document).on('shown.bs.tab', 'a[href="#tab_offline"], a[href="#tab_offline_sidebar"]', function () {
       renderOfflineTransactions(this.getAttribute('href').slice(1));
     });
@@ -3892,10 +4033,22 @@ const PRODUCT_STORE = 'offline_products';
         }
 
         if (method === 'POST' && requestPath.endsWith('/sells/pos/get_payment_row')) {
-          const row = document.querySelector('#payment_rows_div .payment_row');
-          if (row) {
-            const rowIndex = String(options.data?.row_index || document.querySelectorAll('#payment_rows_div .payment_row').length);
-            const clone = row.cloneNode(true);
+          const sourceRow = document.querySelector('#payment_rows_div .payment_row');
+          if (sourceRow) {
+            const parsedData = typeof options.data === 'string'
+              ? Object.fromEntries(new URLSearchParams(options.data).entries())
+              : (options.data || {});
+            const rowIndex = String(
+              parsedData.row_index != null && parsedData.row_index !== ''
+                ? parsedData.row_index
+                : document.querySelectorAll('#payment_rows_div .payment_row').length
+            );
+            const clone = sourceRow.cloneNode(true);
+
+            clone.querySelectorAll('input.payment_row_index').forEach(function (el) {
+              el.value = rowIndex;
+              el.setAttribute('value', rowIndex);
+            });
             clone.querySelectorAll('[name]').forEach(function (element) {
               element.name = element.name.replace(/payment\[\d+\]/, 'payment[' + rowIndex + ']');
             });
@@ -3908,15 +4061,75 @@ const PRODUCT_STORE = 'offline_products';
             clone.querySelectorAll('.select2-container').forEach(function (container) {
               container.remove();
             });
-            clone.querySelectorAll('select.select2-hidden-accessible').forEach(function (select) {
+            clone.querySelectorAll('select').forEach(function (select) {
               select.classList.remove('select2-hidden-accessible');
+              select.removeAttribute('data-select2-id');
+              select.removeAttribute('aria-hidden');
+              select.removeAttribute('tabindex');
               select.style.display = '';
+              select.querySelectorAll('option').forEach(function (opt) {
+                opt.removeAttribute('data-select2-id');
+              });
             });
-            clone.querySelectorAll('input.payment-amount, textarea').forEach(function (input) {
+            clone.querySelectorAll('input[name$="[payment_id]"]').forEach(function (el) {
+              el.remove();
+            });
+            clone.querySelectorAll('input.payment-amount, textarea, .payment_details_div input[type="text"]').forEach(function (input) {
               input.value = '';
+              input.removeAttribute('value');
             });
+
+            const methodSelect = clone.querySelector('select.payment_types_dropdown');
+            if (methodSelect) {
+              const firstEnabled = Array.from(methodSelect.options).find(function (opt) {
+                return opt.value === 'cash' && !opt.classList.contains('hide');
+              }) || Array.from(methodSelect.options).find(function (opt) {
+                return opt.value && opt.value !== 'advance' && !opt.classList.contains('hide');
+              }) || methodSelect.options[0];
+              if (firstEnabled) {
+                Array.from(methodSelect.options).forEach(function (opt) {
+                  opt.selected = opt === firstEnabled;
+                  if (opt === firstEnabled) opt.setAttribute('selected', 'selected');
+                  else opt.removeAttribute('selected');
+                });
+                methodSelect.value = firstEnabled.value;
+              }
+            }
+
+            const accountSelect = clone.querySelector('select.account-dropdown, select[name$="[account_id]"]');
+            if (accountSelect) {
+              accountSelect.disabled = false;
+              const group = accountSelect.closest('.form-group');
+              if (group) group.classList.remove('hide');
+              const defaultAccounts = getDefaultPaymentAccounts();
+              const selectedMethod = methodSelect ? methodSelect.value : '';
+              const linkedAccount = defaultAccounts && selectedMethod && defaultAccounts[selectedMethod]?.account != null
+                ? String(defaultAccounts[selectedMethod].account)
+                : '';
+              Array.from(accountSelect.options).forEach(function (opt) {
+                const match = linkedAccount !== '' && String(opt.value) === linkedAccount;
+                opt.selected = match;
+                if (match) opt.setAttribute('selected', 'selected');
+                else opt.removeAttribute('selected');
+              });
+              if (linkedAccount !== '') accountSelect.value = linkedAccount;
+            }
+
+            if (!clone.querySelector('.remove_payment_row')) {
+              const removeBtn = document.createElement('button');
+              removeBtn.type = 'button';
+              removeBtn.className = 'remove_payment_row tw-absolute tw-top-2 tw-right-2 tw-z-10 tw-p-2 tw-bg-transparent tw-border-0 tw-text-slate-400 hover:tw-text-red-600 tw-cursor-pointer tw-inline-flex tw-items-center tw-justify-center tw-leading-none active:tw-scale-95 tw-transition-colors';
+              removeBtn.setAttribute('aria-label', 'Remove payment');
+              removeBtn.innerHTML = '<i class="fa fa-times"></i>';
+              clone.insertBefore(removeBtn, clone.firstChild);
+            }
+
+            const wrapper = document.createElement('div');
+            wrapper.className = 'col-md-12';
+            wrapper.appendChild(clone);
+
             const deferred = $.Deferred();
-            const html = clone.outerHTML;
+            const html = wrapper.outerHTML;
             if (typeof options.success === 'function') options.success(html, 'success', null);
             if (typeof options.complete === 'function') options.complete(null, 'success');
             deferred.resolve(html);
