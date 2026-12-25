@@ -343,14 +343,75 @@ const PRODUCT_STORE = 'offline_products';
     }
   }
 
+  function injectOfflineUIStyles() {
+    if (document.getElementById('offline-pos-ui-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'offline-pos-ui-styles';
+    style.textContent = ''
+      + '#offline-pos-banner{position:relative;z-index:20;width:100%;padding:8px 16px;display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:1px solid #e2e8f0;font-size:13px;box-shadow:0 1px 3px rgba(15,23,42,.05);transition:background .2s,border-color .2s;}'
+      + '#offline-pos-banner.is-online{background:linear-gradient(90deg,#f0fdf4 0%,#f8fafc 45%,#f8fafc 100%);border-bottom-color:#bbf7d0;color:#1e293b;}'
+      + '#offline-pos-banner.is-offline{background:linear-gradient(90deg,#fff1f2 0%,#fef2f2 60%,#fff7ed 100%);border-bottom-color:#fecdd3;color:#881337;}'
+      + '#offline-pos-banner.is-syncing{background:linear-gradient(90deg,#eff6ff 0%,#f8fafc 60%,#eff6ff 100%);border-bottom-color:#bfdbfe;color:#1e3a8a;}'
+      + '.opb-left{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;}'
+      + '.opb-conn-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.01em;white-space:nowrap;}'
+      + '.opb-conn-badge.is-online{background:#dcfce7;color:#166534;border:1px solid #86efac;}'
+      + '.opb-conn-badge.is-offline{background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;}'
+      + '.opb-conn-badge.is-syncing{background:#dbeafe;color:#1e40af;border:1px solid #93c5fd;}'
+      + '.opb-dot{width:8px;height:8px;border-radius:999px;flex-shrink:0;}'
+      + '.opb-dot.is-online{background:#16a34a;box-shadow:0 0 0 3px rgba(22,163,74,.2);}'
+      + '.opb-dot.is-offline{background:#dc2626;box-shadow:0 0 0 3px rgba(220,38,38,.2);animation:opb-pulse 1.8s ease-in-out infinite;}'
+      + '.opb-dot.is-syncing{background:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.2);animation:opb-pulse 1s ease-in-out infinite;}'
+      + '@keyframes opb-pulse{0%,100%{transform:scale(1);opacity:1;}50%{transform:scale(1.25);opacity:.7;}}'
+      + '.opb-status-text{font-size:12.5px;font-weight:500;color:inherit;}'
+      + '.opb-counters{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;}'
+      + '.opb-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:700;white-space:nowrap;}'
+      + '.opb-pill-pending{background:#e2e8f0;color:#334155;border:1px solid #cbd5e1;}'
+      + '.opb-pill-failed{background:#fef3c7;color:#92400e;border:1px solid #fcd34d;}'
+      + '.opb-actions{display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap;}'
+      + '.opb-btn{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:6px 13px;border-radius:8px;border:1px solid transparent;cursor:pointer;line-height:1.2;transition:transform .1s,background .15s,box-shadow .15s,opacity .15s;white-space:nowrap;}'
+      + '.opb-btn:active:not(:disabled){transform:translateY(1px);}'
+      + '.opb-btn:disabled{opacity:.6;cursor:not-allowed;}'
+      + '.opb-btn-primary{background:linear-gradient(135deg,#2563eb 0%,#1d4ed8 100%);color:#fff;box-shadow:0 1px 2px rgba(29,78,216,.3);}'
+      + '.opb-btn-primary:hover:not(:disabled){background:linear-gradient(135deg,#1d4ed8 0%,#1e40af 100%);box-shadow:0 2px 6px rgba(29,78,216,.35);}'
+      + '.opb-btn-secondary{background:#fff;color:#1e293b;border-color:#cbd5e1;box-shadow:0 1px 2px rgba(15,23,42,.05);}'
+      + '.opb-btn-secondary:hover:not(:disabled){background:#f8fafc;border-color:#94a3b8;}'
+      + '.opb-btn-alert-dot{width:7px;height:7px;border-radius:999px;background:#ef4444;display:none;}'
+      + '.opb-btn-alert-dot.is-visible{display:inline-block;}'
+      + '#offline-sale-saved-dialog{position:fixed;z-index:10001;inset:0;background:rgba(15,23,42,.52);backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;padding:16px;}'
+      + '#offline-sale-saved-dialog .oss-card{width:min(450px,100%);background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 24px 60px rgba(15,23,42,.3);border:1px solid #e2e8f0;animation:oss-pop .18s ease-out;}'
+      + '@keyframes oss-pop{from{opacity:0;transform:scale(.96) translateY(6px);}to{opacity:1;transform:scale(1) translateY(0);}}'
+      + '#offline-sale-saved-dialog .oss-hero{padding:22px 24px 16px;text-align:center;background:linear-gradient(180deg,#f0fdf4 0%,#ffffff 100%);}'
+      + '#offline-sale-saved-dialog .oss-icon{width:56px;height:56px;border-radius:999px;margin:0 auto 12px;background:linear-gradient(135deg,#22c55e 0%,#16a34a 100%);color:#fff;display:flex;align-items:center;justify-content:center;font-size:24px;box-shadow:0 8px 20px rgba(22,163,74,.28);}'
+      + '#offline-sale-saved-dialog .oss-title{margin:0;font-size:18px;font-weight:700;color:#0f172a;}'
+      + '#offline-sale-saved-dialog .oss-sub{margin:6px 0 0;font-size:13px;color:#64748b;line-height:1.4;}'
+      + '#offline-sale-saved-dialog .oss-meta{margin:4px 20px 18px;padding:12px 14px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;display:flex;flex-direction:column;gap:8px;}'
+      + '#offline-sale-saved-dialog .oss-row{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12.5px;}'
+      + '#offline-sale-saved-dialog .oss-lbl{color:#64748b;font-weight:600;}'
+      + '#offline-sale-saved-dialog .oss-val{color:#0f172a;font-weight:700;text-align:right;word-break:break-all;}'
+      + '#offline-sale-saved-dialog .oss-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;background:#e2e8f0;padding:2px 8px;border-radius:6px;color:#1e293b;}'
+      + '#offline-sale-saved-dialog .oss-footer{display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;padding:14px 20px;border-top:1px solid #e2e8f0;background:#f8fafc;}'
+      + '@media (max-width:600px){#offline-pos-banner{padding:8px 12px;}.opb-actions{width:100%;justify-content:flex-end;}}';
+    document.head.appendChild(style);
+  }
+
   function ensureBanner() {
+    injectOfflineUIStyles();
     if (document.getElementById('offline-pos-banner')) return;
     const banner = document.createElement('div');
     banner.id = 'offline-pos-banner';
     banner.setAttribute('role', 'region');
     banner.setAttribute('aria-label', 'Offline POS status');
-    banner.style.cssText = 'position:relative;z-index:5;width:100%;padding:6px 12px;display:none;align-items:center;justify-content:space-between;gap:12px;background:#f8fafc;border-bottom:1px solid #dbe2ea;font-size:13px;';
-    banner.innerHTML = '<span id="offline-pos-status" role="status" aria-live="polite">Online</span><span style="display:flex;align-items:center;gap:8px;flex-shrink:0"><button type="button" id="offline-pos-continue" class="btn btn-xs btn-primary" style="display:none">Continue with POS Create</button><button type="button" id="offline-pos-sync" class="btn btn-xs btn-primary">Sync now</button><button type="button" id="offline-pos-details" class="btn btn-xs btn-default" aria-label="Open sync details">Details</button></span>';
+    banner.innerHTML = ''
+      + '<div class="opb-left">'
+      + '  <span id="offline-pos-badge" class="opb-conn-badge is-online"><span id="offline-pos-dot" class="opb-dot is-online"></span><span id="offline-pos-badge-label">Online</span></span>'
+      + '  <span id="offline-pos-status" class="opb-status-text" role="status" aria-live="polite">POS is connected</span>'
+      + '  <span id="offline-pos-counters" class="opb-counters"></span>'
+      + '</div>'
+      + '<div class="opb-actions">'
+      + '  <button type="button" id="offline-pos-continue" class="opb-btn opb-btn-secondary" style="display:none"><i class="fa fa-arrow-right"></i> POS Create</button>'
+      + '  <button type="button" id="offline-pos-sync" class="opb-btn opb-btn-primary"><i class="fa fa-refresh"></i> <span>Sync now</span></button>'
+      + '  <button type="button" id="offline-pos-details" class="opb-btn opb-btn-secondary" aria-label="Open sync details"><i class="fa fa-list-ul"></i> <span>Details</span><span id="offline-pos-details-dot" class="opb-btn-alert-dot"></span></button>'
+      + '</div>';
 
     const form = document.getElementById('add_pos_sell_form');
     const scrollContainer = document.getElementById('scrollable-container');
@@ -365,16 +426,18 @@ const PRODUCT_STORE = 'offline_products';
       }
       const button = this;
       button.disabled = true;
-      button.textContent = 'Syncing...';
+      button.innerHTML = '<i class="fa fa-spinner fa-spin"></i> <span>Syncing...</span>';
       preloadReferenceData().finally(function () {
         syncPending().finally(function () {
           button.disabled = false;
-          button.textContent = 'Sync now';
+          button.innerHTML = '<i class="fa fa-refresh"></i> <span>Sync now</span>';
           updateBanner();
         });
       });
     });
-    document.getElementById('offline-pos-details').addEventListener('click', showSyncModal);
+    document.getElementById('offline-pos-details').addEventListener('click', function () {
+      showSyncModal();
+    });
     document.getElementById('offline-pos-continue').addEventListener('click', function () {
       window.location.href = '/pos/create';
     });
@@ -1408,15 +1471,32 @@ const PRODUCT_STORE = 'offline_products';
   function updateBanner() {
     ensureBanner();
     const banner = document.getElementById('offline-pos-banner');
+    const badge = document.getElementById('offline-pos-badge');
+    const dot = document.getElementById('offline-pos-dot');
+    const badgeLabel = document.getElementById('offline-pos-badge-label');
+    const status = document.getElementById('offline-pos-status');
+    const counters = document.getElementById('offline-pos-counters');
+    const detailsDot = document.getElementById('offline-pos-details-dot');
     const online = navigator.onLine;
     const isPOSPage = /\/pos($|\/)/.test(window.location.pathname) || /sell-pos/.test(window.location.pathname);
     const isCustomerPage = window.location.pathname === '/contacts' && new URLSearchParams(window.location.search).get('type') === 'customer';
-    const status = document.getElementById('offline-pos-status');
+
     document.querySelectorAll('.offline-transactions-tab').forEach(function (tab) {
       tab.style.display = online ? 'none' : '';
     });
     const activeOfflinePane = document.querySelector('#tab_offline.active, #tab_offline_sidebar.active');
     if (activeOfflinePane) renderOfflineTransactions(activeOfflinePane.id).catch(console.error);
+
+    const applyState = function (state, text) {
+      banner.classList.remove('is-online', 'is-offline', 'is-syncing');
+      badge.classList.remove('is-online', 'is-offline', 'is-syncing');
+      dot.classList.remove('is-online', 'is-offline', 'is-syncing');
+      banner.classList.add('is-' + state);
+      badge.classList.add('is-' + state);
+      dot.classList.add('is-' + state);
+      badgeLabel.textContent = state === 'syncing' ? 'Syncing' : state === 'online' ? 'Online' : 'Offline';
+      status.textContent = text;
+    };
 
     Promise.all([getAllTransactions(), getAllRecords('offline_contacts'), getAllRecords(PRODUCT_STORE)]).then(function (results) {
       const transactions = results[0];
@@ -1428,31 +1508,48 @@ const PRODUCT_STORE = 'offline_products';
       const failed = transactions.filter(function (transaction) { return transaction.status === 'failed' || transaction.status === 'conflict'; }).length
         + contactMutations.filter(function (mutation) { return mutation.status === 'failed'; }).length
         + productMutations.filter(function (mutation) { return mutation.status === 'failed'; }).length;
+
       banner.style.display = isPOSPage || !online || pending > 0 || failed > 0 ? 'flex' : 'none';
-      banner.style.background = online ? '#f8fafc' : '#fff1f2';
-      banner.style.color = online ? '#334155' : '#9f1239';
-      status.textContent = (syncInProgress
-        ? 'Syncing saved offline sales'
+      const state = syncInProgress ? 'syncing' : online ? 'online' : 'offline';
+      const text = syncInProgress
+        ? 'Uploading queued offline records...'
         : online
-          ? 'Online - POS is connected'
-          : 'You are offline. POS is still usable and sales are saved on this device.')
-        + (pending ? ' | ' + pending + ' pending' : '')
-        + (failed ? ' | ' + failed + ' need attention' : '');
+          ? 'POS is connected'
+          : 'Saved locally on this device';
+      applyState(state, text);
+
+      if (counters) {
+        counters.innerHTML = '';
+        if (pending > 0) {
+          const pill = document.createElement('span');
+          pill.className = 'opb-pill opb-pill-pending';
+          pill.innerHTML = '<i class="fa fa-clock-o"></i> ' + pending + ' pending';
+          counters.appendChild(pill);
+        }
+        if (failed > 0) {
+          const pill = document.createElement('span');
+          pill.className = 'opb-pill opb-pill-failed';
+          pill.innerHTML = '<i class="fa fa-exclamation-triangle"></i> ' + failed + ' need attention';
+          counters.appendChild(pill);
+        }
+      }
+      if (detailsDot) detailsDot.classList.toggle('is-visible', failed > 0);
 
       const continueButton = document.getElementById('offline-pos-continue');
-      if (continueButton) continueButton.style.display = online ? 'none' : 'inline-block';
+      if (continueButton) continueButton.style.display = online || isPOSPage ? 'none' : 'inline-flex';
 
       const button = document.getElementById('offline-pos-sync');
       if (button) {
-        button.textContent = syncInProgress ? 'Syncing...' : online ? 'Sync now' : 'Sync when online';
         button.disabled = syncInProgress;
+        button.innerHTML = syncInProgress
+          ? '<i class="fa fa-spinner fa-spin"></i> <span>Syncing...</span>'
+          : online
+            ? '<i class="fa fa-refresh"></i> <span>Sync now</span>'
+            : '<i class="fa fa-cloud-upload"></i> <span>Sync when online</span>';
       }
     }).catch(function () {
       banner.style.display = isPOSPage || !online ? 'flex' : 'none';
-      banner.style.background = online ? '#f8fafc' : '#fff1f2';
-      status.textContent = online
-        ? 'Online - POS is connected'
-        : 'You are offline. POS is still usable and sales are saved on this device.';
+      applyState(online ? 'online' : 'offline', online ? 'POS is connected' : 'Saved locally on this device');
     });
 
     if (!isPOSPage && !isCustomerPage) {
@@ -1623,14 +1720,22 @@ const PRODUCT_STORE = 'offline_products';
 
     ensureBanner();
     const banner = document.getElementById('offline-pos-banner');
+    const badge = document.getElementById('offline-pos-badge');
+    const dot = document.getElementById('offline-pos-dot');
+    const badgeLabel = document.getElementById('offline-pos-badge-label');
     const status = document.getElementById('offline-pos-status');
-    banner.style.display = 'block';
-    banner.style.background = '#fff3cd';
-    banner.style.color = '#664d03';
+    banner.style.display = 'flex';
+    banner.style.background = '';
+    banner.style.color = '';
+    banner.classList.remove('is-online', 'is-offline');
+    banner.classList.add('is-syncing');
+    if (badge) { badge.classList.remove('is-online', 'is-offline'); badge.classList.add('is-syncing'); }
+    if (dot) { dot.classList.remove('is-online', 'is-offline'); dot.classList.add('is-syncing'); }
+    if (badgeLabel) badgeLabel.textContent = 'Syncing';
     const syncButton = document.getElementById('offline-pos-sync');
     if (syncButton) {
       syncButton.disabled = true;
-      syncButton.textContent = 'Syncing...';
+      syncButton.innerHTML = '<i class="fa fa-spinner fa-spin"></i> <span>Syncing...</span>';
     }
     if (status) status.textContent = 'Syncing offline sales...';
 
@@ -2181,27 +2286,126 @@ const PRODUCT_STORE = 'offline_products';
     document.body.appendChild(frame);
   }
 
-  function showOfflineSaleSaved(transactionId) {
+  function closePaymentModal() {
+    const paymentModal = document.getElementById('modal_payment');
+    if (paymentModal && window.jQuery) {
+      window.jQuery(paymentModal).modal('hide');
+    } else if (paymentModal) {
+      paymentModal.classList.remove('in', 'show');
+      paymentModal.style.display = 'none';
+    }
+    if (window.jQuery && !document.querySelector('.modal.in, .modal.show')) {
+      document.querySelectorAll('.modal-backdrop').forEach(function (backdrop) { backdrop.remove(); });
+      document.body.classList.remove('modal-open');
+      document.body.style.paddingRight = '';
+    }
+  }
+
+  function showOfflineSaleSaved(transactionId, details) {
+    injectOfflineUIStyles();
+    closePaymentModal();
+
     let dialog = document.getElementById('offline-sale-saved-dialog');
     if (!dialog) {
       dialog = document.createElement('div');
       dialog.id = 'offline-sale-saved-dialog';
       dialog.setAttribute('role', 'dialog');
       dialog.setAttribute('aria-modal', 'true');
-      dialog.style.cssText = 'position:fixed;z-index:10001;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px;';
-      dialog.innerHTML = '<div style="width:min(420px,100%);background:#fff;border-radius:6px;padding:20px;box-shadow:0 12px 40px rgba(0,0,0,.2)"><h3 style="margin:0 0 8px">Sale saved offline</h3><p style="margin:0 0 8px">The sale is stored on this device and will sync when you are online.</p><p style="font-size:12px;word-break:break-all;margin:0 0 16px">Invoice ID: <span id="offline-sale-saved-id"></span></p><div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn btn-default" id="offline-sale-saved-close">Close</button><button type="button" class="btn btn-primary" id="offline-sale-saved-print"><i class="fa fa-print"></i> Print invoice</button></div></div>';
+      dialog.setAttribute('aria-label', 'Sale saved offline');
+      dialog.innerHTML = ''
+        + '<div class="oss-card">'
+        + '  <div class="oss-hero">'
+        + '    <div class="oss-icon"><i class="fa fa-check"></i></div>'
+        + '    <h3 class="oss-title">Sale Saved Offline</h3>'
+        + '    <p class="oss-sub">Stored safely on this device and queued to sync automatically when back online.</p>'
+        + '  </div>'
+        + '  <div class="oss-meta">'
+        + '    <div class="oss-row"><span class="oss-lbl">Offline ID</span><span class="oss-val"><span id="offline-sale-saved-id" class="oss-id"></span></span></div>'
+        + '    <div class="oss-row" id="offline-sale-saved-customer-row"><span class="oss-lbl">Customer</span><span class="oss-val" id="offline-sale-saved-customer">Walk-in Customer</span></div>'
+        + '    <div class="oss-row" id="offline-sale-saved-items-row"><span class="oss-lbl">Items</span><span class="oss-val" id="offline-sale-saved-items">-</span></div>'
+        + '    <div class="oss-row" id="offline-sale-saved-total-row"><span class="oss-lbl">Total</span><span class="oss-val" id="offline-sale-saved-total">-</span></div>'
+        + '  </div>'
+        + '  <div class="oss-footer">'
+        + '    <button type="button" class="opb-btn opb-btn-secondary" id="offline-sale-saved-close">Close</button>'
+        + '    <button type="button" class="opb-btn opb-btn-secondary" id="offline-sale-saved-details"><i class="fa fa-list-ul"></i> Details</button>'
+        + '    <button type="button" class="opb-btn opb-btn-primary" id="offline-sale-saved-print"><i class="fa fa-print"></i> Print Invoice</button>'
+        + '  </div>'
+        + '</div>';
       document.body.appendChild(dialog);
+      dialog.addEventListener('click', function (event) {
+        if (event.target === dialog) dialog.style.display = 'none';
+      });
       dialog.querySelector('#offline-sale-saved-close').addEventListener('click', function () {
         dialog.style.display = 'none';
+      });
+      dialog.querySelector('#offline-sale-saved-details').addEventListener('click', function () {
+        dialog.style.display = 'none';
+        showSyncModal('sales');
       });
       dialog.querySelector('#offline-sale-saved-print').addEventListener('click', async function () {
         const receipt = await getRecord('receipts', dialog.dataset.transactionId);
         if (receipt?.html) printOfflineReceipt(receipt.html);
         else if (window.toastr) toastr.error('The saved invoice could not be found on this device.');
       });
+      document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && dialog.style.display === 'flex') {
+          dialog.style.display = 'none';
+        }
+      });
     }
+
     dialog.dataset.transactionId = transactionId;
     dialog.querySelector('#offline-sale-saved-id').textContent = transactionId;
+
+    const payload = details?.payload || null;
+    const totalEl = dialog.querySelector('#offline-sale-saved-total');
+    const itemsEl = dialog.querySelector('#offline-sale-saved-items');
+    const customerEl = dialog.querySelector('#offline-sale-saved-customer');
+
+    if (payload) {
+      const lines = getProductLines(payload);
+      itemsEl.textContent = lines.length + ' item(s)';
+      totalEl.textContent = String(payload.final_total || '0.00');
+      const customerId = String(payload.contact_id || '');
+      if (customerId) {
+        getRecord('customers', Number(customerId) || customerId).then(function (customer) {
+          customerEl.textContent = getContactDisplayName(customer, 'Walk-in Customer');
+        }).catch(function () {
+          customerEl.textContent = 'Walk-in Customer';
+        });
+      } else {
+        customerEl.textContent = 'Walk-in Customer';
+      }
+      dialog.querySelector('#offline-sale-saved-items-row').style.display = 'flex';
+      dialog.querySelector('#offline-sale-saved-total-row').style.display = 'flex';
+      dialog.querySelector('#offline-sale-saved-customer-row').style.display = 'flex';
+    } else {
+      getTransactionById(transactionId).then(function (tx) {
+        if (!tx?.payload) {
+          dialog.querySelector('#offline-sale-saved-items-row').style.display = 'none';
+          dialog.querySelector('#offline-sale-saved-total-row').style.display = 'none';
+          dialog.querySelector('#offline-sale-saved-customer-row').style.display = 'none';
+          return;
+        }
+        const lines = getProductLines(tx.payload);
+        itemsEl.textContent = lines.length + ' item(s)';
+        totalEl.textContent = String(tx.payload.final_total || '0.00');
+        const customerId = String(tx.payload.contact_id || '');
+        if (customerId) {
+          getRecord('customers', Number(customerId) || customerId).then(function (customer) {
+            customerEl.textContent = getContactDisplayName(customer, 'Walk-in Customer');
+          }).catch(function () {
+            customerEl.textContent = 'Walk-in Customer';
+          });
+        } else {
+          customerEl.textContent = 'Walk-in Customer';
+        }
+        dialog.querySelector('#offline-sale-saved-items-row').style.display = 'flex';
+        dialog.querySelector('#offline-sale-saved-total-row').style.display = 'flex';
+        dialog.querySelector('#offline-sale-saved-customer-row').style.display = 'flex';
+      }).catch(function () {});
+    }
+
     dialog.style.display = 'flex';
   }
 
@@ -2508,9 +2712,15 @@ const PRODUCT_STORE = 'offline_products';
 
   async function saveOfflineSale(form) {
     const payload = formToObject(form);
+    if (!payload.status) payload.status = 'final';
     const result = await queueOfflineSale(payload);
+    closePaymentModal();
     if (typeof window.reset_pos_form === 'function') window.reset_pos_form();
     else form.reset();
+    if (typeof window.enable_pos_form_actions === 'function') window.enable_pos_form_actions();
+    if (window.toastr) toastr.success(result.msg || 'Sale saved offline.');
+    updateBanner();
+    showOfflineSaleSaved(result.client_uuid, { payload: payload });
     return result;
   }
 
@@ -3728,7 +3938,10 @@ const PRODUCT_STORE = 'offline_products';
           queueOfflineSale(payload).then(function (result) {
             if (typeof options.success === 'function') options.success(result, 'success', null);
             if (typeof options.complete === 'function') options.complete(null, 'success');
-            showOfflineSaleSaved(result.client_uuid);
+            closePaymentModal();
+            if (typeof window.enable_pos_form_actions === 'function') window.enable_pos_form_actions();
+            updateBanner();
+            showOfflineSaleSaved(result.client_uuid, { payload: payload });
             deferred.resolve(result);
           }).catch(function (error) {
             if (typeof options.error === 'function') options.error(null, 'error', error.message);
